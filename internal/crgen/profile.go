@@ -102,18 +102,40 @@ func chooseAdminUser(entries []passwdEntry, userData string, h Host) (passwdEntr
 	if len(regular) == 0 {
 		return passwdEntry{}, nil, fmt.Errorf("no regular admin user (uid >= 1000) found in /etc/passwd")
 	}
+	sort.Slice(regular, func(i, j int) bool { return regular[i].UID < regular[j].UID })
 	if len(regular) > 1 {
-		sort.Slice(regular, func(i, j int) bool { return regular[i].UID < regular[j].UID })
 		for _, e := range regular {
-			rel := strings.TrimPrefix(e.Home, "/") + "/.ssh/authorized_keys"
-			if _, ok, _ := h.ReadDataOptional(rel); ok {
-				warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using %s because it has an authorized_keys file", e.Name))
+			if authorizedKeyLines(h, e.Home) > 0 {
+				warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using %s because its authorized_keys is non-empty", e.Name))
+				return e, warnings, nil
+			}
+		}
+		for _, e := range regular {
+			if hash, err := readShadowHash(h, e.Name); err == nil && hash != "" && !strings.HasPrefix(hash, "!") && !strings.HasPrefix(hash, "*") {
+				warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using %s because it has a usable password hash in /etc/shadow", e.Name))
 				return e, warnings, nil
 			}
 		}
 		warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using first regular user %s", regular[0].Name))
 	}
 	return regular[0], warnings, nil
+}
+
+func authorizedKeyLines(h Host, home string) int {
+	rel := strings.TrimPrefix(home, "/") + "/.ssh/authorized_keys"
+	raw, ok, err := h.ReadDataOptional(rel)
+	if err != nil || !ok {
+		return 0
+	}
+	count := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func readShadowHash(h Host, user string) (string, error) {
@@ -193,7 +215,7 @@ func allowedSourcesFromSshd(h Host, warnings *[]string) []string {
 		_ = raw
 		files = append(files, "etc/ssh/sshd_config")
 	}
-	if dir := h.DataPath("etc/ssh/sshd_config.d"); dir != "" {
+	if dir := h.DataDir("etc/ssh/sshd_config.d"); dir != "" {
 		if entries, err := os.ReadDir(dir); err == nil {
 			var names []string
 			for _, e := range entries {
@@ -263,7 +285,7 @@ func discoverAptMirror(h Host, userData string, warnings *[]string) string {
 			return m[1]
 		}
 	}
-	if entries, err := os.ReadDir(h.DataPath("etc/apt/sources.list.d")); err == nil {
+	if entries, err := os.ReadDir(h.DataDir("etc/apt/sources.list.d")); err == nil {
 		var names []string
 		for _, e := range entries {
 			if e.IsDir() {
@@ -319,7 +341,7 @@ func discoverK8sAptSource(h Host) string {
 		}
 	}
 	if len(candidates) == 0 {
-		if entries, err := os.ReadDir(h.DataPath("etc/apt/sources.list.d")); err == nil {
+		if entries, err := os.ReadDir(h.DataDir("etc/apt/sources.list.d")); err == nil {
 			var names []string
 			for _, e := range entries {
 				if !e.IsDir() && strings.Contains(strings.ToLower(e.Name()), "kubernetes") && strings.HasSuffix(e.Name(), ".sources") {
@@ -450,7 +472,7 @@ func discoverContainerd(h Host, version string, warnings *[]string) (*Containerd
 	if raw, ok, err := h.ReadDataOptional("etc/containerd/config.toml"); err == nil && ok {
 		parseContainerdTOML(string(raw), cfg)
 	}
-	confDir := h.DataPath("etc/containerd/conf.d")
+	confDir := h.DataDir("etc/containerd/conf.d")
 	if entries, err := os.ReadDir(confDir); err == nil {
 		var names []string
 		for _, e := range entries {
@@ -468,7 +490,7 @@ func discoverContainerd(h Host, version string, warnings *[]string) (*Containerd
 		}
 	}
 	// containerd 2.x stores per-registry settings in certs.d/<host>/hosts.toml.
-	certsDir := h.DataPath("etc/containerd/certs.d")
+	certsDir := h.DataDir("etc/containerd/certs.d")
 	if entries, err := os.ReadDir(certsDir); err == nil {
 		var hosts []string
 		for _, e := range entries {

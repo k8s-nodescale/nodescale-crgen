@@ -15,8 +15,8 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.1.0            # docker.io/werton13/nodescale-crgen:0.1.0
-make image-push TAG=0.1.0
+make image TAG=0.1.1            # tags :0.1.1 and :latest
+make image-push TAG=0.1.1
 ```
 
 The image is `scratch` with a static binary, running as root only because it
@@ -30,7 +30,7 @@ through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
 kubectl debug node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.1.0 \
+  --image=docker.io/werton13/nodescale-crgen:latest \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \

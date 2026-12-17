@@ -53,7 +53,7 @@ type netplanCandidate struct {
 }
 
 func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
-	dir := h.DataPath("etc/netplan")
+	dir := h.DataDir("etc/netplan")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {

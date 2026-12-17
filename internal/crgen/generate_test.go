@@ -293,6 +293,77 @@ func TestOverridesAndNegativeOffsets(t *testing.T) {
 	}
 }
 
+func TestResolvesAbsoluteSymlinksWithinHostRoot(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vcd"), tmp)
+	instDir := filepath.Join(tmp, "var/lib/cloud/instances/KION-WEB-DEVX-wrk-05-e80a2430")
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(tmp, "var/lib/cloud/instance/user-data.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "user-data.txt"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(tmp, "var/lib/cloud/instance")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/lib/cloud/instances/KION-WEB-DEVX-wrk-05-e80a2430", filepath.Join(tmp, "var/lib/cloud/instance")); err != nil {
+		t.Fatal(err)
+	}
+	m := mustGenerate(t, Options{
+		Provider: "vcd",
+		Template: "Ubuntu-24.04-ENG-Server",
+		HostRoot: tmp,
+	})
+	if m.ProfileName != "kion-web-devx-os-k1359-c221-6d3d371c" {
+		t.Fatalf("profile name across absolute symlink = %q, want kion-web-devx-os-k1359-c221-6d3d371c", m.ProfileName)
+	}
+	if m.Profile.Spec.OSUser != "kuberadm" || m.Profile.Spec.OSPasswordHash == "" {
+		t.Fatalf("unexpected profile identity through symlink: %+v", m.Profile.Spec)
+	}
+	if len(m.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", m.Warnings)
+	}
+}
+
+func TestFallbackIgnoresEmptyAuthorizedKeysAndLockedHash(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vcd"), tmp)
+	if err := os.RemoveAll(filepath.Join(tmp, "var/lib/cloud")); err != nil {
+		t.Fatal(err)
+	}
+	passwd, err := os.ReadFile(filepath.Join(tmp, "etc/passwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/passwd"), append([]byte("ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"), passwd...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	shadow, err := os.ReadFile(filepath.Join(tmp, "etc/shadow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/shadow"), append([]byte("ubuntu:!:20801:0:99999:7:::\n"), shadow...), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "home/ubuntu/.ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "home/ubuntu/.ssh/authorized_keys"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := mustGenerate(t, Options{Provider: "vcd", Template: "Ubuntu-24.04-ENG-Server", HostRoot: tmp})
+	if m.Profile.Spec.OSUser != "kuberadm" {
+		t.Fatalf("fallback chose osUser %q, want kuberadm", m.Profile.Spec.OSUser)
+	}
+	if m.ProfileName != "kion-web-devx-os-k1359-c221-6d3d371c" {
+		t.Fatalf("fallback profile name = %q", m.ProfileName)
+	}
+}
+
 func TestWarnsWhenNotHighestWorker(t *testing.T) {
 	tmp := t.TempDir()
 	copyTree(t, fixture(t, "vsphere"), tmp)

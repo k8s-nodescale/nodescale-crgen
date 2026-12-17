@@ -1,0 +1,347 @@
+package crgen
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+var hostnameWorkerRe = regexp.MustCompile(`(?i)^(.+)-wrk-(\d+)$`)
+
+type hostIdentity struct {
+	Hostname   string
+	NamePrefix string
+	Ordinal    int
+}
+
+func readIdentity(h Host) (hostIdentity, error) {
+	raw, err := h.ReadData("etc/hostname")
+	if err != nil {
+		return hostIdentity{}, fmt.Errorf("read /etc/hostname: %w", err)
+	}
+	hostname := strings.TrimSpace(string(raw))
+	hostname = strings.TrimSuffix(hostname, ".")
+	if hostname == "" {
+		return hostIdentity{}, fmt.Errorf("/etc/hostname is empty")
+	}
+	m := hostnameWorkerRe.FindStringSubmatch(hostname)
+	if m == nil {
+		return hostIdentity{}, fmt.Errorf("/etc/hostname %q does not match <namePrefix>-wrk-<ordinal>", hostname)
+	}
+	ordinal, err := strconv.Atoi(m[2])
+	if err != nil || ordinal <= 0 {
+		return hostIdentity{}, fmt.Errorf("/etc/hostname %q has invalid worker ordinal %q", hostname, m[2])
+	}
+	return hostIdentity{Hostname: hostname, NamePrefix: m[1], Ordinal: ordinal}, nil
+}
+
+type netplanCandidate struct {
+	File    string
+	NIC     string
+	Address string
+	IP      net.IP
+	Network *net.IPNet
+	DNS     []string
+}
+
+func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
+	dir := h.DataPath("etc/netplan")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("no /etc/netplan directory found")
+		}
+		return nil, fmt.Errorf("read /etc/netplan: %w", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml") {
+			files = append(files, name)
+		}
+	}
+	sort.Strings(files)
+	var out []netplanCandidate
+	for _, name := range files {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, fmt.Errorf("read /etc/netplan/%s: %w", name, err)
+		}
+		var doc any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse /etc/netplan/%s: %w", name, err)
+		}
+		root, ok := doc.(map[string]any)
+		if !ok {
+			continue
+		}
+		network, ok := asMap(root["network"])
+		if !ok {
+			continue
+		}
+		ethernets, ok := asMap(network["ethernets"])
+		if !ok {
+			continue
+		}
+		nicNames := make([]string, 0, len(ethernets))
+		for nic := range ethernets {
+			nicNames = append(nicNames, nic)
+		}
+		sort.Strings(nicNames)
+		for _, nic := range nicNames {
+			cfg, ok := asMap(ethernets[nic])
+			if !ok {
+				continue
+			}
+			addrs := asStrings(cfg["addresses"])
+			var dns []string
+			if ns, ok := asMap(cfg["nameservers"]); ok {
+				dns = asStrings(ns["addresses"])
+			}
+			for _, addr := range addrs {
+				ip, ipnet, err := net.ParseCIDR(addr)
+				if err != nil || ip.To4() == nil {
+					continue
+				}
+				out = append(out, netplanCandidate{
+					File:    name,
+					NIC:     nic,
+					Address: addr,
+					IP:      ip.To4(),
+					Network: ipnet,
+					DNS:     dns,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+func asMap(v any) (map[string]any, bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		return t, true
+	case map[any]any:
+		m := make(map[string]any, len(t))
+		for k, val := range t {
+			m[fmt.Sprint(k)] = val
+		}
+		return m, true
+	default:
+		return nil, false
+	}
+}
+
+func asStrings(v any) []string {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, item := range t {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			} else {
+				out = append(out, fmt.Sprint(item))
+			}
+		}
+		return out
+	case []string:
+		return t
+	case string:
+		return []string{t}
+	default:
+		return []string{fmt.Sprint(t)}
+	}
+}
+
+func parseHosts(h Host) (map[string]string, int, error) {
+	raw, err := h.ReadData("etc/hosts")
+	if err != nil {
+		return nil, 0, fmt.Errorf("read /etc/hosts: %w", err)
+	}
+	byName := make(map[string]string)
+	masters := make(map[string]bool)
+	masterRe := regexp.MustCompile(`(?i)-mst-\d+$`)
+	for _, line := range strings.Split(string(raw), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		ip := net.ParseIP(fields[0])
+		if ip == nil {
+			continue
+		}
+		for _, name := range fields[1:] {
+			lower := strings.ToLower(strings.TrimSuffix(name, "."))
+			byName[lower] = ip.String()
+			if masterRe.MatchString(lower) {
+				masters[lower] = true
+			}
+		}
+	}
+	return byName, len(masters), nil
+}
+
+type networkInfo struct {
+	NICName     string
+	NodeIP      net.IP
+	CIDR        *net.IPNet
+	DNS         []string
+	MasterCount int32
+}
+
+func discoverNetwork(h Host, id hostIdentity) (networkInfo, []string, error) {
+	var warnings []string
+	hostsByName, masterCount, err := parseHosts(h)
+	if err != nil {
+		return networkInfo{}, nil, err
+	}
+	if masterCount == 0 {
+		return networkInfo{}, nil, fmt.Errorf("no control-plane hosts matching -mst-<n> found in /etc/hosts")
+	}
+	candidates, err := parseNetplanCandidates(h)
+	if err != nil {
+		return networkInfo{}, nil, err
+	}
+	if len(candidates) == 0 {
+		return networkInfo{}, nil, fmt.Errorf("no static IPv4 address found in /etc/netplan")
+	}
+	var chosen *netplanCandidate
+	if hostIP, ok := hostsByName[strings.ToLower(id.Hostname)]; ok {
+		if ip := net.ParseIP(hostIP); ip != nil {
+			for i := range candidates {
+				if candidates[i].IP.Equal(ip.To4()) {
+					chosen = &candidates[i]
+					break
+				}
+			}
+			if chosen == nil {
+				warnings = append(warnings, fmt.Sprintf("node IP %s from /etc/hosts was not found in /etc/netplan; using first static IPv4 address %s", hostIP, candidates[0].Address))
+			}
+		}
+	}
+	if chosen == nil {
+		chosen = &candidates[0]
+	}
+
+	dns := parseResolvedDNS(h)
+	if len(dns) == 0 {
+		dns = chosen.DNS
+	}
+
+	return networkInfo{
+		NICName:     chosen.NIC,
+		NodeIP:      chosen.IP,
+		CIDR:        chosen.Network,
+		DNS:         dns,
+		MasterCount: int32(masterCount),
+	}, warnings, nil
+}
+
+func parseResolvedDNS(h Host) []string {
+	for _, rel := range []string{
+		"etc/systemd/resolved.conf.d/nodescale.conf",
+		"etc/systemd/resolved.conf",
+	} {
+		raw, ok, err := h.ReadDataOptional(rel)
+		if err != nil || !ok {
+			continue
+		}
+		var out []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			if strings.HasPrefix(line, "DNS=") {
+				for _, value := range strings.Fields(strings.TrimPrefix(line, "DNS=")) {
+					if value != "" {
+						out = append(out, value)
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+func parseJoinEndpoint(h Host) (string, error) {
+	raw, err := h.ReadData("etc/kubernetes/kubelet.conf")
+	if err != nil {
+		return "", fmt.Errorf("read /etc/kubernetes/kubelet.conf: %w", err)
+	}
+	var cfg struct {
+		Clusters []struct {
+			Cluster struct {
+				Server string `yaml:"server"`
+			} `yaml:"cluster"`
+		} `yaml:"clusters"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return "", fmt.Errorf("parse /etc/kubernetes/kubelet.conf: %w", err)
+	}
+	for _, c := range cfg.Clusters {
+		server := strings.TrimSpace(c.Cluster.Server)
+		if server == "" {
+			continue
+		}
+		if u, err := url.Parse(server); err == nil && u.Host != "" {
+			return u.Host, nil
+		}
+		server = strings.TrimPrefix(server, "https://")
+		server = strings.TrimPrefix(server, "http://")
+		if i := strings.IndexByte(server, '/'); i >= 0 {
+			server = server[:i]
+		}
+		if server != "" {
+			return server, nil
+		}
+	}
+	return "", fmt.Errorf("no cluster server URL found in /etc/kubernetes/kubelet.conf")
+}
+
+func parseChronyNTP(h Host) []string {
+	raw, ok, err := h.ReadDataOptional("etc/chrony/chrony.conf")
+	if err != nil || !ok {
+		return nil
+	}
+	var out []string
+	inBlock := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "# BEGIN nodescale ntp") {
+			inBlock = true
+			continue
+		}
+		if strings.HasPrefix(trim, "# END nodescale ntp") {
+			inBlock = false
+			continue
+		}
+		if !inBlock {
+			continue
+		}
+		fields := strings.Fields(trim)
+		if len(fields) >= 2 && (fields[0] == "server" || fields[0] == "pool") {
+			out = append(out, fields[1])
+		}
+	}
+	return out
+}

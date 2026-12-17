@@ -1,0 +1,19 @@
+#cloud-config
+users:
+  - name: kuberadm
+    gecos: "cluster admin"
+    uid: 1002
+    lock_passwd: false
+    passwd: $6$rounds=4096$TyWn5jiAIYSn3E5B$YS7fvT18WRaExilmZHzDiaqNZ4AQWuPYEzNF7bkZHzRP6UR7ftrA8kCZ83BkYH0vMVTiLwouUnCDOjucpyUET.
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO5c1SWNox3/1aGrqt52TcXZJQ40YETWM2GSCM1tmwaR lab@kubernetes
+# apt mirror = "http://mirror.yandex.ru/ubuntu"
+runcmd:
+  - |
+    if true; then
+      mirror="http://mirror.yandex.ru/ubuntu"
+      k8s_key_url=""
+      for src in *@192.168.100.0/24 *@176.99.242.168 ; do
+        echo "$src"
+      done
+    fi

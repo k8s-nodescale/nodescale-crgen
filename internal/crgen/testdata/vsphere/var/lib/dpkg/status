@@ -1,0 +1,19 @@
+Package: containerd
+Status: install ok installed
+Version: 1.7.12-0ubuntu4
+
+Package: cri-tools
+Status: install ok installed
+Version: 1.28.0-1.1
+
+Package: kubeadm
+Status: install ok installed
+Version: 1.28.15-1.1
+
+Package: kubectl
+Status: install ok installed
+Version: 1.28.15-1.1
+
+Package: kubelet
+Status: install ok installed
+Version: 1.28.15-1.1

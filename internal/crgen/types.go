@@ -1,0 +1,222 @@
+package crgen
+
+// ProfileSpec mirrors the K8sWorkerProfile spec (api/v1alpha1 BootstrapConfig).
+// Field order follows the Ansible profile template; the canonical JSON used for
+// the name hash sorts keys independently.
+type ProfileSpec struct {
+	OSUser            string            `yaml:"osUser"`
+	OSUserUID         int32             `yaml:"osUserUid,omitempty"`
+	OSUserGID         int32             `yaml:"osUserGid,omitempty"`
+	OSUserGecos       string            `yaml:"osUserGecos,omitempty"`
+	OSPasswordHash    string            `yaml:"osPasswordHash"`
+	SSHAuthorizedKey  string            `yaml:"sshAuthorizedKey"`
+	SSHAllowedSources []string          `yaml:"sshAllowedSources,omitempty"`
+	NICName           string            `yaml:"nicName"`
+	DNS               []string          `yaml:"dns,omitempty"`
+	NTPServers        []string          `yaml:"ntpServers,omitempty"`
+	K8sVersion        string            `yaml:"k8sVersion"`
+	K8sMinorRepo      string            `yaml:"k8sMinorRepo"`
+	CriToolsVersion   string            `yaml:"criToolsVersion,omitempty"`
+	K8sAptSource      string            `yaml:"k8sAptSource,omitempty"`
+	K8sAptKeyURL      string            `yaml:"k8sAptKeyUrl,omitempty"`
+	Containerd        *ContainerdSpec   `yaml:"containerd,omitempty"`
+	Apt               *AptSpec          `yaml:"apt,omitempty"`
+	Sysctls           map[string]string `yaml:"sysctls"`
+	KernelModules     []string          `yaml:"kernelModules"`
+}
+
+type ContainerdSpec struct {
+	Version            string              `yaml:"version"`
+	SandboxImage       string              `yaml:"sandboxImage"`
+	InsecureSkipVerify bool                `yaml:"insecureSkipVerify,omitempty"`
+	Mirrors            map[string][]string `yaml:"mirrors,omitempty"`
+}
+
+type AptSpec struct {
+	Mirror string `yaml:"mirror"`
+}
+
+type Metadata struct {
+	Name string `yaml:"name"`
+}
+
+type ProfileObject struct {
+	APIVersion string      `yaml:"apiVersion"`
+	Kind       string      `yaml:"kind"`
+	Metadata   Metadata    `yaml:"metadata"`
+	Spec       ProfileSpec `yaml:"spec"`
+}
+
+type DiskSpec struct {
+	SizeGB     int32  `yaml:"sizeGB"`
+	Mount      string `yaml:"mount,omitempty"`
+	BusType    string `yaml:"busType,omitempty"`
+	BusNumber  int32  `yaml:"busNumber"`
+	UnitNumber int32  `yaml:"unitNumber"`
+}
+
+type FlavorSpec struct {
+	CPUs           int32      `yaml:"cpus"`
+	CoresPerSocket int32      `yaml:"coresPerSocket,omitempty"`
+	MemoryMB       int32      `yaml:"memoryMB"`
+	OSDiskGB       int32      `yaml:"osDiskGB"`
+	Template       string     `yaml:"template"`
+	Disks          []DiskSpec `yaml:"disks,omitempty"`
+}
+
+type VCDSpec struct {
+	Org        string `yaml:"org"`
+	VDC        string `yaml:"vdc"`
+	VApp       string `yaml:"vapp"`
+	OrgNetwork string `yaml:"orgNetwork"`
+	Catalog    string `yaml:"catalog,omitempty"`
+	CatalogOrg string `yaml:"catalogOrg,omitempty"`
+}
+
+type VSphereSpec struct {
+	Datacenter string `yaml:"datacenter"`
+	Cluster    string `yaml:"cluster"`
+	Datastore  string `yaml:"datastore"`
+	Folder     string `yaml:"folder"`
+	Network    string `yaml:"network"`
+	Host       string `yaml:"host,omitempty"`
+}
+
+type IPPlanSpec struct {
+	CIDR         string   `yaml:"cidr"`
+	VMIPOffset   int      `yaml:"vmIPOffset"`
+	DVMOffset    int      `yaml:"dvmOffset"`
+	MNodeOffset  int      `yaml:"mNodeOffset"`
+	WNodeOffset  int      `yaml:"wNodeOffset"`
+	KubeAPILB    int      `yaml:"kubeapiLB"`
+	IngressLB    int      `yaml:"ingressLB,omitempty"`
+	LBNodeOffset int      `yaml:"lbNodeOffset,omitempty"`
+	LBNodeCount  int32    `yaml:"lbNodeCount"`
+	MasterCount  int32    `yaml:"masterCount"`
+	NodeCount    int32    `yaml:"nodeCount"`
+	Reserved     []string `yaml:"reserved,omitempty"`
+}
+
+type JoinSpec struct {
+	Endpoint string            `yaml:"endpoint"`
+	Labels   map[string]string `yaml:"labels"`
+}
+
+type PoolSpec struct {
+	Replicas    int32          `yaml:"replicas"`
+	NamePrefix  string         `yaml:"namePrefix"`
+	Provider    string         `yaml:"provider"`
+	ProfileRef  string         `yaml:"profileRef"`
+	Flavor      FlavorSpec     `yaml:"flavor"`
+	VCD         *VCDSpec       `yaml:"vcd,omitempty"`
+	VSphere     *VSphereSpec   `yaml:"vsphere,omitempty"`
+	IPPlan      IPPlanSpec     `yaml:"ipPlan"`
+	Join        JoinSpec       `yaml:"join"`
+	IngressPool map[string]any `yaml:"ingressPool"`
+}
+
+type PoolObject struct {
+	APIVersion string   `yaml:"apiVersion"`
+	Kind       string   `yaml:"kind"`
+	Metadata   Metadata `yaml:"metadata"`
+	Spec       PoolSpec `yaml:"spec"`
+}
+
+// Platform contains the provider defaults copied from the Terraform variables
+// and example.tfvars pairs.
+type Platform struct {
+	Name         string
+	DVMOffset    int
+	IngressLB    int
+	LBNodeOffset int
+	LBNodeCount  int32
+	KubeAPILB    int
+	MNodeOffset  int
+	WNodeOffset  int
+	NodeCount    int32
+	DiskBus      int32
+	DiskUnit     map[string]int32
+	WarnFields   []WarnField
+}
+
+type WarnField struct {
+	Path    string
+	Example string
+}
+
+func platformFor(provider string) (Platform, bool) {
+	switch provider {
+	case "vcd":
+		return Platform{
+			Name:         "vcd",
+			DVMOffset:    -3,
+			IngressLB:    3,
+			LBNodeOffset: 0,
+			LBNodeCount:  0,
+			KubeAPILB:    2,
+			MNodeOffset:  4,
+			WNodeOffset:  7,
+			NodeCount:    10,
+			DiskBus:      1,
+			DiskUnit: map[string]int32{
+				"/var":     0,
+				"/var/lib": 1,
+			},
+			WarnFields: []WarnField{
+				{"spec.vcd.org", "My-Org-Name"},
+				{"spec.vcd.vdc", "My-VDC-Name"},
+				{"spec.vcd.vapp", "mts-k8s-lab"},
+				{"spec.vcd.orgNetwork", "routed-k8s-net"},
+				{"spec.vcd.catalog", "Templates"},
+			},
+		}, true
+	case "vsphere":
+		return Platform{
+			Name:         "vsphere",
+			DVMOffset:    2,
+			IngressLB:    0,
+			LBNodeOffset: 5,
+			LBNodeCount:  2,
+			KubeAPILB:    3,
+			MNodeOffset:  7,
+			WNodeOffset:  10,
+			NodeCount:    10,
+			DiskBus:      0,
+			DiskUnit: map[string]int32{
+				"/var":     1,
+				"/var/lib": 2,
+			},
+			WarnFields: []WarnField{
+				{"spec.vsphere.datacenter", "99AVNTG-KION"},
+				{"spec.vsphere.cluster", "99_6248R-01-KION"},
+				{"spec.vsphere.datastore", "99DOR01-KION_6248R-01-KION_SSD_16TB_L05"},
+				{"spec.vsphere.folder", "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG"},
+				{"spec.vsphere.network", "S_K8s_WEB"},
+				{"spec.vsphere.host", "99sl201-kion-04.mtscloud.local"},
+			},
+		}, true
+	default:
+		return Platform{}, false
+	}
+}
+
+func exampleVCDSpec() *VCDSpec {
+	return &VCDSpec{
+		Org:        "My-Org-Name",
+		VDC:        "My-VDC-Name",
+		VApp:       "mts-k8s-lab",
+		OrgNetwork: "routed-k8s-net",
+		Catalog:    "Templates",
+	}
+}
+
+func exampleVSphereSpec() *VSphereSpec {
+	return &VSphereSpec{
+		Datacenter: "99AVNTG-KION",
+		Cluster:    "99_6248R-01-KION",
+		Datastore:  "99DOR01-KION_6248R-01-KION_SSD_16TB_L05",
+		Folder:     "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG",
+		Network:    "S_K8s_WEB",
+		Host:       "99sl201-kion-04.mtscloud.local",
+	}
+}

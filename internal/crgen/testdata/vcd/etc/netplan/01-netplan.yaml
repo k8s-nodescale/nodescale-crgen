@@ -1,0 +1,1 @@
+network: {version: 2, renderer: networkd, ethernets: { ens192: {dhcp4: false, dhcp6: false, addresses: [192.168.100.11/24], routes: [{to: default, via: 192.168.100.1}], nameservers: {addresses: [77.88.8.8,77.88.8.1]}}}}

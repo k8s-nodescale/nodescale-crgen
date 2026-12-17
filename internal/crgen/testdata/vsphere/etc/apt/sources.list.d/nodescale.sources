@@ -1,0 +1,4 @@
+Types: deb
+URIs: https://nexus.services.mts.ru/repository/ubuntu-noble
+Suites: noble noble-updates noble-backports noble-security
+Components: main universe restricted multiverse

@@ -1,0 +1,429 @@
+package crgen
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("fixture %s: %v", name, err)
+	}
+	return p
+}
+
+func mustGenerate(t *testing.T, opts Options) *Manifest {
+	t.Helper()
+	m, err := Generate(opts)
+	if err != nil {
+		t.Fatalf("Generate(%+v): %v", opts, err)
+	}
+	return m
+}
+
+func TestVCDManifestFromFixture(t *testing.T) {
+	m := mustGenerate(t, Options{
+		Provider: "vcd",
+		Template: "Ubuntu-24.04-ENG-Server",
+		HostRoot: fixture(t, "vcd"),
+	})
+	if m.ProfileName != "kion-web-devx-os-k1359-c221-6d3d371c" {
+		t.Fatalf("profile name = %q, want kion-web-devx-os-k1359-c221-6d3d371c", m.ProfileName)
+	}
+	if len(m.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", m.Warnings)
+	}
+	if m.WorkerOrdinal != 5 || m.VMIPOffset != 0 {
+		t.Fatalf("ordinal/offset = %d/%d, want 5/0", m.WorkerOrdinal, m.VMIPOffset)
+	}
+
+	ps := m.Profile.Spec
+	if ps.OSUser != "kuberadm" || ps.OSUserUID != 1002 || ps.OSUserGID != 1003 || ps.OSUserGecos != "cluster admin" {
+		t.Fatalf("unexpected os user fields: %+v", ps)
+	}
+	if ps.OSPasswordHash == "" || !strings.HasPrefix(ps.SSHAuthorizedKey, "ssh-ed25519 ") {
+		t.Fatalf("password/key not derived: %+v", ps)
+	}
+	if got, want := ps.SSHAllowedSources, []string{"*@192.168.100.0/24", "*@176.99.242.168"}; !equalStrings(got, want) {
+		t.Fatalf("sshAllowedSources = %v, want %v", got, want)
+	}
+	if ps.NICName != "ens192" {
+		t.Fatalf("nicName = %q", ps.NICName)
+	}
+	if got, want := ps.DNS, []string{"77.88.8.8", "77.88.8.1"}; !equalStrings(got, want) {
+		t.Fatalf("dns = %v, want %v", got, want)
+	}
+	if len(ps.NTPServers) != 0 {
+		t.Fatalf("ntpServers = %v, want empty", ps.NTPServers)
+	}
+	if ps.K8sVersion != "1.35.9-1.1" || ps.K8sMinorRepo != "v1.35" || ps.CriToolsVersion != "1.35.0-1.1" {
+		t.Fatalf("unexpected k8s fields: %+v", ps)
+	}
+	if ps.K8sAptSource != "" || ps.K8sAptKeyURL != "" {
+		t.Fatalf("public k8s source should leave k8sAptSource/k8sAptKeyUrl empty: %q %q", ps.K8sAptSource, ps.K8sAptKeyURL)
+	}
+	if ps.Containerd == nil || ps.Containerd.Version != "2.2.1-0ubuntu1~24.04.3" || ps.Containerd.SandboxImage != "registry.k8s.io/pause:3.10.1" || ps.Containerd.InsecureSkipVerify || len(ps.Containerd.Mirrors) != 0 {
+		t.Fatalf("unexpected containerd: %+v", ps.Containerd)
+	}
+	if ps.Apt == nil || ps.Apt.Mirror != "http://mirror.yandex.ru/ubuntu" {
+		t.Fatalf("unexpected apt: %+v", ps.Apt)
+	}
+	if ps.Sysctls == nil || len(ps.Sysctls) != 0 {
+		t.Fatalf("sysctls = %#v, want empty non-nil map", ps.Sysctls)
+	}
+	if ps.KernelModules == nil || len(ps.KernelModules) != 0 {
+		t.Fatalf("kernelModules = %#v, want empty non-nil slice", ps.KernelModules)
+	}
+
+	pool := m.Pool
+	if pool.Metadata.Name != "kion-web-devx" {
+		t.Fatalf("pool name = %q", pool.Metadata.Name)
+	}
+	if pool.Spec.Replicas != 5 || pool.Spec.NamePrefix != "KION-WEB-DEVX" || pool.Spec.Provider != "vcd" || pool.Spec.ProfileRef != m.ProfileName {
+		t.Fatalf("unexpected pool identity: %+v", pool.Spec)
+	}
+	if pool.Spec.VCD == nil || *pool.Spec.VCD != *exampleVCDSpec() {
+		t.Fatalf("unexpected vcd placement: %+v", pool.Spec.VCD)
+	}
+	if pool.Spec.VSphere != nil {
+		t.Fatalf("vsphere placement must be nil for vcd")
+	}
+	fl := pool.Spec.Flavor
+	if fl.CPUs != 2 || fl.MemoryMB != 8192 || fl.OSDiskGB != 20 || fl.CoresPerSocket != 0 || fl.Template != "Ubuntu-24.04-ENG-Server" {
+		t.Fatalf("unexpected flavor: %+v", fl)
+	}
+	if len(fl.Disks) != 2 {
+		t.Fatalf("disks = %+v, want 2", fl.Disks)
+	}
+	if fl.Disks[0] != (DiskSpec{SizeGB: 10, Mount: "/var", BusType: "paravirtual", BusNumber: 1, UnitNumber: 0}) ||
+		fl.Disks[1] != (DiskSpec{SizeGB: 40, Mount: "/var/lib", BusType: "paravirtual", BusNumber: 1, UnitNumber: 1}) {
+		t.Fatalf("unexpected disks: %+v", fl.Disks)
+	}
+	ip := pool.Spec.IPPlan
+	if ip.CIDR != "192.168.100.0/24" || ip.VMIPOffset != 0 || ip.DVMOffset != -3 || ip.IngressLB != 3 || ip.KubeAPILB != 2 ||
+		ip.LBNodeOffset != 0 || ip.LBNodeCount != 0 || ip.MNodeOffset != 4 || ip.WNodeOffset != 7 || ip.MasterCount != 3 || ip.NodeCount != 10 {
+		t.Fatalf("unexpected ipPlan: %+v", ip)
+	}
+	if pool.Spec.Join.Endpoint != "192.168.100.2:6443" {
+		t.Fatalf("join endpoint = %q", pool.Spec.Join.Endpoint)
+	}
+	if pool.Spec.Join.Labels["node-role.kubernetes.io/worker"] != "" || len(pool.Spec.Join.Labels) != 1 {
+		t.Fatalf("join labels = %v", pool.Spec.Join.Labels)
+	}
+	if pool.Spec.IngressPool == nil || len(pool.Spec.IngressPool) != 0 {
+		t.Fatalf("ingressPool = %#v, want empty non-nil map", pool.Spec.IngressPool)
+	}
+}
+
+func TestVSphereManifestFromFixture(t *testing.T) {
+	m := mustGenerate(t, Options{
+		Provider: "vsphere",
+		Template: "noble-template_1.1.0_k8s",
+		HostRoot: fixture(t, "vsphere"),
+	})
+	if m.ProfileName != "nscl-test-avntg-os-k12815-c1712-0748f6f3" {
+		t.Fatalf("profile name = %q, want nscl-test-avntg-os-k12815-c1712-0748f6f3", m.ProfileName)
+	}
+	if len(m.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", m.Warnings)
+	}
+	if m.WorkerOrdinal != 3 || m.VMIPOffset != 37 {
+		t.Fatalf("ordinal/offset = %d/%d, want 3/37", m.WorkerOrdinal, m.VMIPOffset)
+	}
+
+	ps := m.Profile.Spec
+	if got, want := ps.DNS, []string{"10.74.64.91", "10.73.1.45"}; !equalStrings(got, want) {
+		t.Fatalf("dns = %v, want %v", got, want)
+	}
+	if got, want := ps.NTPServers, []string{"10.99.6.3", "10.97.6.3"}; !equalStrings(got, want) {
+		t.Fatalf("ntpServers = %v, want %v", got, want)
+	}
+	if got, want := ps.SSHAllowedSources, []string{"*@10.97.6.219", "*@10.99.231.0/24", "*@10.99.96.64/26"}; !equalStrings(got, want) {
+		t.Fatalf("sshAllowedSources = %v, want %v", got, want)
+	}
+	if ps.K8sVersion != "1.28.15-1.1" || ps.K8sMinorRepo != "v1.28" || ps.CriToolsVersion != "1.28.0-1.1" {
+		t.Fatalf("unexpected k8s fields: %+v", ps)
+	}
+	if ps.K8sAptSource != "https://nexus.services.mts.ru/repository/k8s.core.stable.v1.28" ||
+		ps.K8sAptKeyURL != "https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg" {
+		t.Fatalf("unexpected k8s apt fields: %q %q", ps.K8sAptSource, ps.K8sAptKeyURL)
+	}
+	if ps.Containerd == nil || ps.Containerd.Version != "1.7.12-0ubuntu4" || ps.Containerd.SandboxImage != "k8s.gcr.io/pause:3.5" ||
+		!ps.Containerd.InsecureSkipVerify || len(ps.Containerd.Mirrors) != 8 {
+		t.Fatalf("unexpected containerd: %+v", ps.Containerd)
+	}
+	if got := ps.Containerd.Mirrors["docker.io"]; !equalStrings(got, []string{"http://central-mirror.services.mts.ru"}) {
+		t.Fatalf("docker.io mirror = %v", got)
+	}
+	if got, want := ps.Sysctls["net.netfilter.nf_conntrack_max"], "3145728"; got != want {
+		t.Fatalf("sysctl = %q, want %q", got, want)
+	}
+	if got, want := ps.KernelModules, []string{"nf_conntrack"}; !equalStrings(got, want) {
+		t.Fatalf("kernelModules = %v, want %v", got, want)
+	}
+	if ps.Apt == nil || ps.Apt.Mirror != "https://nexus.services.mts.ru/repository/ubuntu-noble" {
+		t.Fatalf("unexpected apt: %+v", ps.Apt)
+	}
+
+	pool := m.Pool
+	if pool.Metadata.Name != "nscl-test-avntg" || pool.Spec.NamePrefix != "nscl-test-avntg" || pool.Spec.Provider != "vsphere" || pool.Spec.Replicas != 3 {
+		t.Fatalf("unexpected pool identity: %+v", pool.Spec)
+	}
+	if pool.Spec.VCD != nil || pool.Spec.VSphere == nil || *pool.Spec.VSphere != *exampleVSphereSpec() {
+		t.Fatalf("unexpected vsphere placement: %+v", pool.Spec.VSphere)
+	}
+	fl := pool.Spec.Flavor
+	if fl.CPUs != 8 || fl.CoresPerSocket != 4 || fl.MemoryMB != 4096 || fl.OSDiskGB != 40 {
+		t.Fatalf("unexpected flavor: %+v", fl)
+	}
+	if len(fl.Disks) != 2 ||
+		fl.Disks[0] != (DiskSpec{SizeGB: 10, Mount: "/var", BusType: "paravirtual", BusNumber: 0, UnitNumber: 1}) ||
+		fl.Disks[1] != (DiskSpec{SizeGB: 30, Mount: "/var/lib", BusType: "paravirtual", BusNumber: 0, UnitNumber: 2}) {
+		t.Fatalf("unexpected disks: %+v", fl.Disks)
+	}
+	ip := pool.Spec.IPPlan
+	if ip.CIDR != "10.99.96.64/26" || ip.VMIPOffset != 37 || ip.DVMOffset != 2 || ip.IngressLB != 0 || ip.KubeAPILB != 3 ||
+		ip.LBNodeOffset != 5 || ip.LBNodeCount != 2 || ip.MNodeOffset != 7 || ip.WNodeOffset != 10 || ip.MasterCount != 3 || ip.NodeCount != 10 {
+		t.Fatalf("unexpected ipPlan: %+v", ip)
+	}
+	if pool.Spec.Join.Endpoint != "10.99.96.104:6443" {
+		t.Fatalf("join endpoint = %q", pool.Spec.Join.Endpoint)
+	}
+}
+
+// TestKnownHashVector pins the Python-compatible to_nice_json/sha1 algorithm
+// against the real vCD lab profile kion-web-devx-os-k1359-c221-6d3d371c.
+func TestKnownHashVector(t *testing.T) {
+	spec := ProfileSpec{
+		OSUser:            "kuberadm",
+		OSUserUID:         1002,
+		OSUserGID:         1003,
+		OSUserGecos:       "cluster admin",
+		OSPasswordHash:    "$6$rounds=4096$TyWn5jiAIYSn3E5B$YS7fvT18WRaExilmZHzDiaqNZ4AQWuPYEzNF7bkZHzRP6UR7ftrA8kCZ83BkYH0vMVTiLwouUnCDOjucpyUET.",
+		SSHAuthorizedKey:  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO5c1SWNox3/1aGrqt52TcXZJQ40YETWM2GSCM1tmwaR lab@kubernetes",
+		SSHAllowedSources: []string{"*@192.168.100.0/24", "*@176.99.242.168"},
+		NICName:           "ens192",
+		DNS:               []string{"77.88.8.8", "77.88.8.1"},
+		K8sVersion:        "1.35.9-1.1",
+		K8sMinorRepo:      "v1.35",
+		CriToolsVersion:   "1.35.0-1.1",
+		Containerd: &ContainerdSpec{
+			Version:      "2.2.1-0ubuntu1~24.04.3",
+			SandboxImage: "registry.k8s.io/pause:3.10.1",
+		},
+		Apt:           &AptSpec{Mirror: "http://mirror.yandex.ru/ubuntu"},
+		Sysctls:       map[string]string{},
+		KernelModules: []string{},
+	}
+	raw, err := CanonicalJSON(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.HasSuffix(raw, []byte("\n")) {
+		t.Fatalf("CanonicalJSON must not have trailing newline")
+	}
+	if !bytes.Contains(raw, []byte(`"kernelModules": []`)) || !bytes.Contains(raw, []byte(`"sysctls": {}`)) {
+		t.Fatalf("CanonicalJSON must preserve empty kernelModules/sysctls:\n%s", raw)
+	}
+	hash, err := SpecHash(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash != "6d3d371c" {
+		t.Fatalf("hash = %q, want 6d3d371c", hash)
+	}
+	name, err := ProfileName("KION-WEB-DEVX", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "kion-web-devx-os-k1359-c221-6d3d371c" {
+		t.Fatalf("profile name = %q", name)
+	}
+}
+
+func TestOverridesAndNegativeOffsets(t *testing.T) {
+	replicas := int32(7)
+	offset := 12
+	m := mustGenerate(t, Options{
+		Provider:   "vcd",
+		Template:   "Ubuntu-24.04-ENG-Server",
+		HostRoot:   fixture(t, "vcd"),
+		Replicas:   &replicas,
+		VMIPOffset: &offset,
+	})
+	if m.Pool.Spec.Replicas != 7 || m.Pool.Spec.IPPlan.VMIPOffset != 12 {
+		t.Fatalf("overrides not applied: replicas=%d offset=%d", m.Pool.Spec.Replicas, m.Pool.Spec.IPPlan.VMIPOffset)
+	}
+	if m.ProfileName != "kion-web-devx-os-k1359-c221-6d3d371c" {
+		t.Fatalf("profile name changed by pool overrides: %q", m.ProfileName)
+	}
+
+	neg := -1
+	if _, err := Generate(Options{Provider: "vcd", Template: "t", HostRoot: fixture(t, "vcd"), VMIPOffset: &neg}); err == nil || !strings.Contains(err.Error(), "--vm-ip-offset") {
+		t.Fatalf("negative override error = %v, want clear --vm-ip-offset error", err)
+	}
+
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vcd"), tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "etc/hostname"), []byte("KION-WEB-DEVX-wrk-01\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/hosts"), []byte("192.168.100.6 kion-web-devx-wrk-01\n192.168.100.4 kion-web-devx-mst-01\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte("network: {version: 2, ethernets: { ens192: {addresses: [192.168.100.6/24]}}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(tmp, "etc/netplan/99-netcfg-vmware.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Generate(Options{Provider: "vcd", Template: "t", HostRoot: tmp}); err == nil || !strings.Contains(err.Error(), "computed vmIPOffset is negative") {
+		t.Fatalf("computed negative offset error = %v, want clear computed-negative error", err)
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	if _, err := Generate(Options{Template: "t", HostRoot: fixture(t, "vcd")}); err == nil || !strings.Contains(err.Error(), "--provider") {
+		t.Fatalf("missing provider error = %v", err)
+	}
+	if _, err := Generate(Options{Provider: "nope", Template: "t", HostRoot: fixture(t, "vcd")}); err == nil || !strings.Contains(err.Error(), "unsupported --provider") {
+		t.Fatalf("bad provider error = %v", err)
+	}
+	if _, err := Generate(Options{Provider: "vcd", HostRoot: fixture(t, "vcd")}); err == nil || !strings.Contains(err.Error(), "--template") {
+		t.Fatalf("missing template error = %v", err)
+	}
+}
+
+func TestRenderYAMLShapeAndDeterminism(t *testing.T) {
+	opts := Options{Provider: "vcd", Template: "Ubuntu-24.04-ENG-Server", HostRoot: fixture(t, "vcd")}
+	m1 := mustGenerate(t, opts)
+	out1, err := m1.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := mustGenerate(t, opts)
+	out2, err := m2.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Fatalf("manifest output is not deterministic")
+	}
+	if strings.Contains(string(out1), "namespace:") {
+		t.Fatalf("cluster-scoped CRs must not carry metadata.namespace:\n%s", out1)
+	}
+	if !strings.Contains(string(out1), "kernelModules: []") || !strings.Contains(string(out1), "sysctls: {}") || !strings.Contains(string(out1), "ingressPool: {}") {
+		t.Fatalf("expected empty []/{ } fields in YAML:\n%s", out1)
+	}
+
+	dec := yaml.NewDecoder(bytes.NewReader(out1))
+	var docs []map[string]any
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode YAML: %v\n%s", err, out1)
+		}
+		docs = append(docs, doc)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("documents = %d, want 2", len(docs))
+	}
+	if docs[0]["kind"] != "K8sWorkerProfile" || docs[1]["kind"] != "K8sWorkerPool" {
+		t.Fatalf("document order/kinds wrong: %v %v", docs[0]["kind"], docs[1]["kind"])
+	}
+	meta, _ := docs[0]["metadata"].(map[string]any)
+	if _, ok := meta["namespace"]; ok {
+		t.Fatalf("profile metadata has namespace")
+	}
+	spec, _ := docs[0]["spec"].(map[string]any)
+	if _, ok := spec["kernelModules"].([]any); !ok {
+		t.Fatalf("profile kernelModules not a YAML list: %#v", spec["kernelModules"])
+	}
+	if _, ok := spec["sysctls"].(map[string]any); !ok {
+		t.Fatalf("profile sysctls not a YAML map: %#v", spec["sysctls"])
+	}
+	poolMeta, _ := docs[1]["metadata"].(map[string]any)
+	if _, ok := poolMeta["namespace"]; ok {
+		t.Fatalf("pool metadata has namespace")
+	}
+	poolSpec, _ := docs[1]["spec"].(map[string]any)
+	if _, ok := poolSpec["ingressPool"].(map[string]any); !ok {
+		t.Fatalf("pool ingressPool not a YAML map: %#v", poolSpec["ingressPool"])
+	}
+	for _, forbidden := range []string{"tokenTTL", "scaleDown", "capacity", "bootstrap"} {
+		if _, ok := poolSpec[forbidden]; ok {
+			t.Fatalf("pool spec unexpectedly contains %q", forbidden)
+		}
+	}
+}
+
+func TestWarningsListPlacementFields(t *testing.T) {
+	m := mustGenerate(t, Options{Provider: "vsphere", Template: "tpl", HostRoot: fixture(t, "vsphere")})
+	w := m.FormatWarnings()
+	if !strings.Contains(w, "WARNING: edit these vsphere placement fields") {
+		t.Fatalf("missing manual edit warning:\n%s", w)
+	}
+	for _, field := range []string{
+		"spec.vsphere.datacenter", "spec.vsphere.cluster", "spec.vsphere.datastore",
+		"spec.vsphere.folder", "spec.vsphere.network", "spec.vsphere.host", "spec.flavor.template",
+	} {
+		if !strings.Contains(w, field) {
+			t.Fatalf("warning missing %s:\n%s", field, w)
+		}
+	}
+	if strings.Contains(w, "REPLACE_ME") {
+		t.Fatalf("warning uses REPLACE_ME:\n%s", w)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

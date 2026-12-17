@@ -1,0 +1,10 @@
+127.0.0.1 localhost
+127.0.1.1 kion-web-devx-wrk-05
+192.168.100.11 kion-web-devx-wrk-05
+192.168.100.4 kion-web-devx-mst-01
+192.168.100.5 kion-web-devx-mst-02
+192.168.100.6 kion-web-devx-mst-03
+192.168.100.7 kion-web-devx-wrk-01
+192.168.100.8 kion-web-devx-wrk-02
+192.168.100.9 kion-web-devx-wrk-03
+192.168.100.10 kion-web-devx-wrk-04

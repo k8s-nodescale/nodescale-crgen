@@ -1,0 +1,120 @@
+# nodescale-crgen
+
+Standalone Go tool that inspects an already-running worker node and prints a
+two-document YAML manifest with:
+
+1. `K8sWorkerProfile` — the OS/runtime declaration derived from the guest files.
+2. `K8sWorkerPool` — the pool that adopts the existing workers.
+
+The tool only reads the node's guest files (through `/host` inside a
+`kubectl debug node/<worker>` pod). It does not talk to the Kubernetes API, does
+not create/apply/patch anything, and stores no cluster objects. Applying the
+printed YAML with `kubectl apply -f` remains a manual step.
+
+## Build
+
+```bash
+make test build                 # bin/nodescale-crgen
+make image TAG=0.1.0            # sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.1.0
+make image-push TAG=0.1.0
+```
+
+The image is `scratch` with a static binary, running as root only because it
+reads `/host/etc/shadow`.
+
+## Run on a worker
+
+Run on the **highest-numbered worker** (the default `replicas` comes from its
+`/etc/hostname` ordinal), or pass `--replicas` explicitly:
+
+```bash
+kubectl debug node/<worker> -it \
+  --image=sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.1.0 \
+  -- /nodescale-crgen \
+       --provider vcd \
+       --template Ubuntu-24.04-ENG-Server \
+  > nodescale-manifest.yaml
+```
+
+Warnings go to stderr; stdout is YAML only. The placement fields listed in the
+warning still hold `example.tfvars` values and must be edited before applying:
+
+```bash
+kubectl apply -f nodescale-manifest.yaml
+```
+
+Flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--provider` | required | `vcd` or `vsphere`; selects platform defaults and disk bus/unit conventions |
+| `--template` | required | value written to `spec.flavor.template` |
+| `--host-root` | `/host` | host filesystem root inside the debug pod |
+| `--replicas` | worker ordinal | override `spec.replicas`; use when running on a worker that is not the highest ordinal |
+| `--vm-ip-offset` | computed | override `spec.ipPlan.vmIPOffset` |
+
+The node debug pod mounts the host root at `/host` and shares the host kernel;
+if `/host/proc` or `/host/sys` is not exposed by the bind mount, the tool reads
+the debug container's `/proc` and `/sys` (same host kernel, and with the node
+debug profile the same host PID namespace).
+
+## What is derived
+
+- **Identity**: `/etc/hostname` gives `namePrefix` (case preserved) by stripping
+  `-wrk-<N>`; the ordinal gives default `replicas`. Pool metadata name is the
+  lowercase prefix. CRs are cluster-scoped (no `metadata.namespace`).
+- **Profile**: OS user/uid/gid/gecos and password hash (`/etc/passwd`,
+  `/etc/shadow`), SSH key (authorized_keys), SSH allowed sources and k8s apt key
+  URL from cloud-init user-data (falling back to sshd_config for allow sources),
+  NIC/DNS from netplan and `resolved.conf.d`, NTP from the chrony nodescale
+  block, k8s/cri-tools/containerd versions from dpkg status, containerd sandbox
+  and mirrors from `/etc/containerd` (including `certs.d`), apt mirror from
+  `nodescale.sources`, k8s apt source from `kubernetes.list`, sysctls from
+  `/etc/sysctl.d/99-zzz-nodescale.conf`, kernel modules from
+  `/etc/modules-load.d/nodescale.conf`.
+- **Profile name** follows the Ansible convention:
+  `<cluster lower>-os-k<k8s digits>-c<containerd digits>-<sha1(to_nice_json(spec))[:8]>`.
+  The hash uses Python `json.dumps(spec, indent=4, sort_keys=True)` bytes;
+  `kernelModules: []` and `sysctls: {}` are always present in the spec.
+  `criToolsVersion` is included when the `cri-tools` package is installed.
+- **Flavor**: `cpus` from `/proc/cpuinfo` (or cpu online), `memoryMB` =
+  `ceil(MemTotalMiB / 1024) * 1024`, `osDiskGB` and data disk sizes from
+  `/proc/1/mountinfo` + `/sys/class/block` for `/`, `/var`, `/var/lib`.
+  vSphere sets `coresPerSocket = cpus / 2`; vCD ignores it.
+  Disks use `paravirtual`, vCD bus `1` units `0/1`, vSphere bus `0` units `1/2`.
+- **IP plan**: CIDR from netplan (address -> network prefix). `vmIPOffset` =
+  `offset(nodeIP in CIDR) - wNodeOffset - (ordinal - 1)`, using the platform's
+  default `wNodeOffset`; negative values are rejected with an error, and
+  `--vm-ip-offset` overrides. `masterCount` is counted from `-mst-<N>` entries
+  in `/etc/hosts`.
+- **Join**: endpoint is the kubelet server host:port from
+  `/etc/kubernetes/kubelet.conf`; labels include
+  `node-role.kubernetes.io/worker: ""`. `join.tokenTTL`, `scaleDown`, `capacity`,
+  `reconciliation`, `rollout`, `provisioning` are omitted to use controller/CRD
+  defaults. `ingressPool` is emitted as `{}`.
+
+### Platform defaults
+
+| Field | vCD | vSphere |
+|---|---|---|
+| `dvmOffset` | `-3` | `2` |
+| `ingressLB` | `3` | `0` (omitted) |
+| `kubeapiLB` | `2` | `3` |
+| `lbNodeOffset` | `0` (omitted) | `5` |
+| `lbNodeCount` | `0` | `2` |
+| `mNodeOffset` | `4` | `7` |
+| `wNodeOffset` | `7` | `10` |
+| `nodeCount` | `10` | `10` |
+
+Placement fields are emitted with the values from the repository's
+`example.tfvars` (`My-Org-Name`/`My-VDC-Name`/... for vCD and
+`99AVNTG-KION`/`99_6248R-01-KION`/... for vSphere); the tool prints the exact
+field list to edit before applying.
+
+## Tests
+
+`go test ./...` runs against guest-file fixtures under
+`internal/crgen/testdata/vcd` and `testdata/vsphere`, checks the real vCD lab
+hash vector `6d3d371c` (`kion-web-devx-os-k1359-c221-6d3d371c`), the vSphere
+lab IP offset (`37`), YAML shape/determinism, and negative-offset/override
+validation.

@@ -1,0 +1,18 @@
+#cloud-config
+users:
+  - name: kuberadm
+    gecos: "cluster admin"
+    uid: 1002
+    lock_passwd: false
+    passwd: $6$rounds=4096$MjxA32FWfkKWce6M$lLkqKC0WoVJb2ODYMskDJYzyNWQwxXXQlGSAN3TKiypnv1YEe9ut6gZj207M21baIAxFGZsvfjkE0JYgKwuw61
+    ssh_authorized_keys:
+      - ssh-ed25519 some ssh pub key here kion_k8s@support
+runcmd:
+  - |
+    if true; then
+      mirror="https://nexus.services.mts.ru/repository/ubuntu-noble"
+      k8s_key_url="https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg"
+      for src in *@10.97.6.219 *@10.99.231.0/24 *@10.99.96.64/26 ; do
+        echo "$src"
+      done
+    fi

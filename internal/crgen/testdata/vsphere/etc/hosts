@@ -1,0 +1,8 @@
+127.0.1.1 nscl-test-avntg-wrk-03
+127.0.0.1 localhost
+10.99.96.108 nscl-test-avntg-mst-01
+10.99.96.109 nscl-test-avntg-mst-02
+10.99.96.110 nscl-test-avntg-mst-03
+10.99.96.111 nscl-test-avntg-wrk-01
+10.99.96.112 nscl-test-avntg-wrk-02
+10.99.96.113 nscl-test-avntg-wrk-03

@@ -15,8 +15,8 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.1.1            # tags :0.1.1 and :latest
-make image-push TAG=0.1.1
+make image TAG=0.1.2            # tags :0.1.2 and :latest
+make image-push TAG=0.1.2
 ```
 
 The image is `scratch` with a static binary, running as root only because it
@@ -29,7 +29,7 @@ largest `NN`). For example, if the cluster has workers `mycluster-wrk-01`
 through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
-kubectl debug node/mycluster-wrk-05 -it \
+kubectl debug -q node/mycluster-wrk-05 -it \
   --image=docker.io/werton13/nodescale-crgen:latest \
   -- /nodescale-crgen \
        --provider vcd \
@@ -50,11 +50,14 @@ The highest-numbered worker is the right anchor for both pool-level values:
 
 If you must run on another worker, pass `--replicas <highest ordinal>` and, when
 the range has holes, `--vm-ip-offset` computed from the highest-numbered
-worker's IP. The tool warns on stderr when `/etc/hosts` lists a higher worker
-ordinal than the node it ran on.
+worker's IP. The tool adds a warning comment to the manifest when `/etc/hosts`
+lists a higher worker ordinal than the node it ran on.
 
-Warnings go to stderr; stdout is YAML only. The placement fields listed in the
-warning still hold `example.tfvars` values and must be edited before applying:
+Stdout is the complete YAML manifest: warnings are emitted at the end as YAML
+`#` comments (so `kubectl apply` ignores them), and `-q` suppresses kubectl's
+own `Creating debugging pod ...` informational line. The placement fields
+listed in the warning still hold `example.tfvars` values and must be edited
+before applying:
 
 ```bash
 kubectl apply -f nodescale-manifest.yaml

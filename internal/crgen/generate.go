@@ -237,20 +237,28 @@ func (m *Manifest) RenderYAML() ([]byte, error) {
 	if !bytes.HasSuffix(poolYAML, []byte("\n")) {
 		buf.WriteByte('\n')
 	}
+	// kubectl debug forwards the pod's stdout and stderr into its own stdout, so
+	// warnings are emitted as YAML comments at the end: the file stays valid
+	// YAML for kubectl apply while still showing everything to review.
+	buf.WriteString(m.FormatWarnings())
 	return buf.Bytes(), nil
 }
 
-// FormatWarnings renders the stderr notice listing derived issues and the
-// platform placement fields that still carry example.tfvars values.
+// FormatWarnings renders the warnings as YAML comments, listing derived issues
+// and the platform placement fields that still carry example.tfvars values.
 func (m *Manifest) FormatWarnings() string {
-	var b strings.Builder
+	var raw strings.Builder
 	for _, w := range m.Warnings {
-		fmt.Fprintf(&b, "warning: %s\n", w)
+		fmt.Fprintf(&raw, "warning: %s\n", w)
 	}
-	fmt.Fprintf(&b, "WARNING: edit these %s placement fields before kubectl apply (currently example.tfvars values):\n", m.Platform.Name)
+	fmt.Fprintf(&raw, "WARNING: edit these %s placement fields before kubectl apply (currently example.tfvars values):\n", m.Platform.Name)
 	for _, f := range m.Platform.WarnFields {
-		fmt.Fprintf(&b, "  - %s (example: %s)\n", f.Path, f.Example)
+		fmt.Fprintf(&raw, "  - %s (example: %s)\n", f.Path, f.Example)
 	}
-	fmt.Fprintf(&b, "  - spec.flavor.template is %q from --template; verify it matches this cluster's template\n", m.Pool.Spec.Flavor.Template)
+	fmt.Fprintf(&raw, "  - spec.flavor.template is %q from --template; verify it matches this cluster's template\n", m.Pool.Spec.Flavor.Template)
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(raw.String(), "\n"), "\n") {
+		fmt.Fprintf(&b, "# %s\n", line)
+	}
 	return b.String()
 }

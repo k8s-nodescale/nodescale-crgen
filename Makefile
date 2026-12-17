@@ -1,5 +1,5 @@
 IMAGE ?= docker.io/werton13/nodescale-crgen
-TAG ?= 0.1.1
+TAG ?= 0.1.2
 GO ?= go
 
 .PHONY: all fmt vet test build docker-build image image-push image-save clean

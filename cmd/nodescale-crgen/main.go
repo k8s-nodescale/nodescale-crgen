@@ -48,7 +48,7 @@ func main() {
 	fs.Var(&replicas, "replicas", "override spec.replicas (default: worker ordinal from /etc/hostname)")
 	fs.Var(&vmIPOffset, "vm-ip-offset", "override computed spec.ipPlan.vmIPOffset")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: %s --provider vcd|vsphere --template <name> [flags]\n\nPrints K8sWorkerProfile + K8sWorkerPool YAML to stdout; warnings go to stderr.\n\n", os.Args[0])
+		fmt.Fprintf(fs.Output(), "Usage: %s --provider vcd|vsphere --template <name> [flags]\n\nPrints K8sWorkerProfile + K8sWorkerPool YAML to stdout; warnings are YAML comments at the end.\n\n", os.Args[0])
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -89,5 +89,4 @@ func main() {
 		fmt.Fprintf(os.Stderr, "nodescale-crgen: write stdout: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Fprint(os.Stderr, manifest.FormatWarnings())
 }

@@ -425,6 +425,12 @@ func TestRenderYAMLShapeAndDeterminism(t *testing.T) {
 	if strings.Contains(string(out1), "namespace:") {
 		t.Fatalf("cluster-scoped CRs must not carry metadata.namespace:\n%s", out1)
 	}
+	if !strings.HasPrefix(string(out1), "apiVersion:") {
+		t.Fatalf("manifest must start with YAML, not warnings:\n%s", out1)
+	}
+	if !strings.Contains(string(out1), "\n# WARNING: edit these vcd placement fields") {
+		t.Fatalf("warnings must be YAML comments at the end:\n%s", out1)
+	}
 	if !strings.Contains(string(out1), "kernelModules: []") || !strings.Contains(string(out1), "sysctls: {}") || !strings.Contains(string(out1), "ingressPool: {}") {
 		t.Fatalf("expected empty []/{ } fields in YAML:\n%s", out1)
 	}

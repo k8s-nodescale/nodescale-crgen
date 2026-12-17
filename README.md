@@ -29,7 +29,7 @@ largest `NN`). For example, if the cluster has workers `mycluster-wrk-01`
 through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
-kubectl debug -q node/mycluster-wrk-05 -it \
+kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
   --image=docker.io/werton13/nodescale-crgen:latest \
   -- /nodescale-crgen \
        --provider vcd \

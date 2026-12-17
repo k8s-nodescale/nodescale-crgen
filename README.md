@@ -15,7 +15,7 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.1.0            # sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.1.0
+make image TAG=0.1.0            # docker.io/werton13/nodescale-crgen:0.1.0
 make image-push TAG=0.1.0
 ```
 
@@ -24,17 +24,34 @@ reads `/host/etc/shadow`.
 
 ## Run on a worker
 
-Run on the **highest-numbered worker** (the default `replicas` comes from its
-`/etc/hostname` ordinal), or pass `--replicas` explicitly:
+Run on the **highest-numbered worker** in the cluster (the `-wrk-NN` with the
+largest `NN`). For example, if the cluster has workers `mycluster-wrk-01`
+through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
-kubectl debug node/<worker> -it \
-  --image=sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.1.0 \
+kubectl debug node/mycluster-wrk-05 -it \
+  --image=docker.io/werton13/nodescale-crgen:0.1.0 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
   > nodescale-manifest.yaml
 ```
+
+The highest-numbered worker is the right anchor for both pool-level values:
+
+- **`replicas`** defaults to its `/etc/hostname` ordinal, so the pool adopts all
+  existing workers up to that ordinal (holes are not counted).
+- **`vmIPOffset`** is derived from its IP and ordinal:
+  `offset(nodeIP in CIDR) - wNodeOffset - (ordinal - 1)`. Anchoring on the last
+  worker makes new nodes continue after the last occupied address; if there are
+  holes in the worker range, anchoring on a lower worker can make the next
+  scaled-out worker collide with an existing one. Without holes the formula
+  yields the same offset from any worker.
+
+If you must run on another worker, pass `--replicas <highest ordinal>` and, when
+the range has holes, `--vm-ip-offset` computed from the highest-numbered
+worker's IP. The tool warns on stderr when `/etc/hosts` lists a higher worker
+ordinal than the node it ran on.
 
 Warnings go to stderr; stdout is YAML only. The placement fields listed in the
 warning still hold `example.tfvars` values and must be edited before applying:
@@ -84,9 +101,10 @@ debug profile the same host PID namespace).
   Disks use `paravirtual`, vCD bus `1` units `0/1`, vSphere bus `0` units `1/2`.
 - **IP plan**: CIDR from netplan (address -> network prefix). `vmIPOffset` =
   `offset(nodeIP in CIDR) - wNodeOffset - (ordinal - 1)`, using the platform's
-  default `wNodeOffset`; negative values are rejected with an error, and
-  `--vm-ip-offset` overrides. `masterCount` is counted from `-mst-<N>` entries
-  in `/etc/hosts`.
+  default `wNodeOffset`; calculate it on the highest-numbered worker so the
+  offset anchors after the last existing worker. Negative values are rejected
+  with an error, and `--vm-ip-offset` overrides. `masterCount` is counted from
+  `-mst-<N>` entries in `/etc/hosts`.
 - **Join**: endpoint is the kubelet server host:port from
   `/etc/kubernetes/kubelet.conf`; labels include
   `node-role.kubernetes.io/worker: ""`. `join.tokenTTL`, `scaleDown`, `capacity`,

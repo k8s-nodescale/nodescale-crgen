@@ -166,14 +166,18 @@ func asStrings(v any) []string {
 	}
 }
 
-func parseHosts(h Host) (map[string]string, int, error) {
+var (
+	masterHostRe = regexp.MustCompile(`(?i)-mst-\d+$`)
+	workerHostRe = regexp.MustCompile(`(?i)-wrk-(\d+)$`)
+)
+
+func parseHosts(h Host) (byName map[string]string, masterCount int, maxWorkerOrdinal int, err error) {
 	raw, err := h.ReadData("etc/hosts")
 	if err != nil {
-		return nil, 0, fmt.Errorf("read /etc/hosts: %w", err)
+		return nil, 0, 0, fmt.Errorf("read /etc/hosts: %w", err)
 	}
-	byName := make(map[string]string)
+	byName = make(map[string]string)
 	masters := make(map[string]bool)
-	masterRe := regexp.MustCompile(`(?i)-mst-\d+$`)
 	for _, line := range strings.Split(string(raw), "\n") {
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
@@ -189,30 +193,40 @@ func parseHosts(h Host) (map[string]string, int, error) {
 		for _, name := range fields[1:] {
 			lower := strings.ToLower(strings.TrimSuffix(name, "."))
 			byName[lower] = ip.String()
-			if masterRe.MatchString(lower) {
+			if masterHostRe.MatchString(lower) {
 				masters[lower] = true
+			}
+			if m := workerHostRe.FindStringSubmatch(lower); m != nil {
+				if n, convErr := strconv.Atoi(m[1]); convErr == nil && n > maxWorkerOrdinal {
+					maxWorkerOrdinal = n
+				}
 			}
 		}
 	}
-	return byName, len(masters), nil
+	return byName, len(masters), maxWorkerOrdinal, nil
 }
 
 type networkInfo struct {
-	NICName     string
-	NodeIP      net.IP
-	CIDR        *net.IPNet
-	DNS         []string
-	MasterCount int32
+	NICName          string
+	NodeIP           net.IP
+	CIDR             *net.IPNet
+	DNS              []string
+	MasterCount      int32
+	MaxWorkerOrdinal int
 }
 
 func discoverNetwork(h Host, id hostIdentity) (networkInfo, []string, error) {
 	var warnings []string
-	hostsByName, masterCount, err := parseHosts(h)
+	hostsByName, masterCount, maxWorkerOrdinal, err := parseHosts(h)
 	if err != nil {
 		return networkInfo{}, nil, err
 	}
 	if masterCount == 0 {
 		return networkInfo{}, nil, fmt.Errorf("no control-plane hosts matching -mst-<n> found in /etc/hosts")
+	}
+	if maxWorkerOrdinal > id.Ordinal {
+		warnings = append(warnings, fmt.Sprintf("/etc/hosts lists a higher worker ordinal (-wrk-%02d) than this node %s: default replicas and computed vmIPOffset are anchored on this node; rerun on the highest-numbered worker or pass --replicas %d and verify --vm-ip-offset with the highest worker's IP",
+			maxWorkerOrdinal, id.Hostname, maxWorkerOrdinal))
 	}
 	candidates, err := parseNetplanCandidates(h)
 	if err != nil {
@@ -245,11 +259,12 @@ func discoverNetwork(h Host, id hostIdentity) (networkInfo, []string, error) {
 	}
 
 	return networkInfo{
-		NICName:     chosen.NIC,
-		NodeIP:      chosen.IP,
-		CIDR:        chosen.Network,
-		DNS:         dns,
-		MasterCount: int32(masterCount),
+		NICName:          chosen.NIC,
+		NodeIP:           chosen.IP,
+		CIDR:             chosen.Network,
+		DNS:              dns,
+		MasterCount:      int32(masterCount),
+		MaxWorkerOrdinal: maxWorkerOrdinal,
 	}, warnings, nil
 }
 

@@ -293,6 +293,37 @@ func TestOverridesAndNegativeOffsets(t *testing.T) {
 	}
 }
 
+func TestWarnsWhenNotHighestWorker(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "etc/hostname"), []byte("nscl-test-avntg-wrk-01\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/hosts"), []byte(
+		"10.99.96.108 nscl-test-avntg-mst-01\n"+
+			"10.99.96.111 nscl-test-avntg-wrk-01\n"+
+			"10.99.96.113 nscl-test-avntg-wrk-03\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte(
+		"network: {version: 2, ethernets: { ens192: {addresses: [10.99.96.111/26]}}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := mustGenerate(t, Options{Provider: "vsphere", Template: "t", HostRoot: tmp})
+	if m.Pool.Spec.Replicas != 1 {
+		t.Fatalf("replicas = %d, want current node ordinal 1", m.Pool.Spec.Replicas)
+	}
+	found := false
+	for _, w := range m.Warnings {
+		if strings.Contains(w, "higher worker ordinal (-wrk-03)") && strings.Contains(w, "--replicas 3") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing higher-worker warning: %v", m.Warnings)
+	}
+}
+
 func TestValidationErrors(t *testing.T) {
 	if _, err := Generate(Options{Template: "t", HostRoot: fixture(t, "vcd")}); err == nil || !strings.Contains(err.Error(), "--provider") {
 		t.Fatalf("missing provider error = %v", err)

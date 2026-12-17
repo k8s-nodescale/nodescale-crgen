@@ -1,4 +1,4 @@
-IMAGE ?= sregistry.mts.ru/k8s-nodescale/nodescale-crgen
+IMAGE ?= docker.io/werton13/nodescale-crgen
 TAG ?= 0.1.0
 GO ?= go
 

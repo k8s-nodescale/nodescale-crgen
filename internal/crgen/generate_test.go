@@ -132,8 +132,8 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 		Template: "noble-template_1.1.0_k8s",
 		HostRoot: fixture(t, "vsphere"),
 	})
-	if m.ProfileName != "nscl-test-avntg-os-k12815-c1712-0748f6f3" {
-		t.Fatalf("profile name = %q, want nscl-test-avntg-os-k12815-c1712-0748f6f3", m.ProfileName)
+	if m.ProfileName != "nscl-test-avntg-os-k12815-c1712-61b71000" {
+		t.Fatalf("profile name = %q, want nscl-test-avntg-os-k12815-c1712-61b71000", m.ProfileName)
 	}
 	if len(m.Warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", m.Warnings)
@@ -152,8 +152,11 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 	if got, want := ps.SSHAllowedSources, []string{"*@10.97.6.219", "*@10.99.231.0/24", "*@10.99.96.64/26"}; !equalStrings(got, want) {
 		t.Fatalf("sshAllowedSources = %v, want %v", got, want)
 	}
-	if ps.K8sVersion != "1.28.15-1.1" || ps.K8sMinorRepo != "v1.28" || ps.CriToolsVersion != "1.28.0-1.1" {
+	if ps.K8sVersion != "1.28.15-1.1" || ps.K8sMinorRepo != "v1.28" || ps.CriToolsVersion != "" {
 		t.Fatalf("unexpected k8s fields: %+v", ps)
+	}
+	if ps.SSHAuthorizedKey != "ssh-ed25519  some ssh pub key here kion_k8s@support" {
+		t.Fatalf("sshAuthorizedKey = %q, want the user-data value with its spacing", ps.SSHAuthorizedKey)
 	}
 	if ps.K8sAptSource != "https://nexus.services.mts.ru/repository/k8s.core.stable.v1.28" ||
 		ps.K8sAptKeyURL != "https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg" {

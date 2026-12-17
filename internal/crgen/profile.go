@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 type passwdEntry struct {
@@ -155,7 +157,54 @@ func readShadowHash(h Host, user string) (string, error) {
 	return "", fmt.Errorf("user %q not found in /etc/shadow", user)
 }
 
-func readAuthorizedKey(h Host, home string) (string, []string, error) {
+type cloudConfigUserData struct {
+	Users []struct {
+		Name              string   `yaml:"name"`
+		SSHAuthorizedKeys []string `yaml:"ssh_authorized_keys"`
+	} `yaml:"users"`
+}
+
+// userDataAuthorizedKey returns the key exactly as the cloud-init user-data
+// declares it. The Ansible/controller profile is built from that variable, and
+// authorized_keys can normalize spacing (cloud-init may collapse repeated
+// spaces), which would change the profile hash.
+func userDataAuthorizedKey(userData, userName string) (string, int) {
+	if userData == "" {
+		return "", 0
+	}
+	var cfg cloudConfigUserData
+	if err := yaml.Unmarshal([]byte(userData), &cfg); err != nil {
+		return "", 0
+	}
+	for _, u := range cfg.Users {
+		if u.Name != userName {
+			continue
+		}
+		count := 0
+		first := ""
+		for _, key := range u.SSHAuthorizedKeys {
+			t := strings.TrimSpace(key)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			count++
+			if first == "" {
+				first = t
+			}
+		}
+		return first, count
+	}
+	return "", 0
+}
+
+func readAuthorizedKey(h Host, home, userData, userName string) (string, []string, error) {
+	if key, count := userDataAuthorizedKey(userData, userName); key != "" {
+		var warnings []string
+		if count > 1 {
+			warnings = append(warnings, fmt.Sprintf("%d ssh_authorized_keys in cloud-init user-data for %s; sshAuthorizedKey uses only the first", count, userName))
+		}
+		return key, warnings, nil
+	}
 	rel := strings.TrimPrefix(home, "/") + "/.ssh/authorized_keys"
 	raw, ok, err := h.ReadDataOptional(rel)
 	if err != nil {
@@ -586,7 +635,7 @@ func discoverKernelModules(h Host) []string {
 	return out
 }
 
-func discoverProfile(h Host, netInfo networkInfo) (ProfileSpec, []string, error) {
+func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec, []string, error) {
 	var warnings []string
 	userData := readUserData(h)
 	if userData == "" {
@@ -611,7 +660,7 @@ func discoverProfile(h Host, netInfo networkInfo) (ProfileSpec, []string, error)
 		warnings = append(warnings, fmt.Sprintf("osPasswordHash for %s is locked/empty in /etc/shadow; review profile osPasswordHash before apply", user.Name))
 	}
 
-	authorizedKey, keyWarnings, err := readAuthorizedKey(h, user.Home)
+	authorizedKey, keyWarnings, err := readAuthorizedKey(h, user.Home, userData, user.Name)
 	if err != nil {
 		return ProfileSpec{}, nil, err
 	}
@@ -656,10 +705,20 @@ func discoverProfile(h Host, netInfo networkInfo) (ProfileSpec, []string, error)
 	}
 
 	aptMirror := discoverAptMirror(h, userData, &warnings)
-	k8sAptSource := discoverK8sAptSource(h)
-	k8sAptKeyURL := findNonEmptySubmatch(userDataK8sKeyURLRe, userData)
-	if k8sAptSource != "" && k8sAptKeyURL == "" {
-		warnings = append(warnings, "spec.k8sAptSource is a site mirror but k8s_key_url was not found in cloud-init user-data; edit profile k8sAptKeyUrl before apply")
+	var criToolsVersion, k8sAptSource, k8sAptKeyURL string
+	switch provider {
+	case "vcd":
+		// The vCD profile template includes criToolsVersion and has no
+		// k8sAptSource/k8sAptKeyUrl fields.
+		criToolsVersion = versions["cri-tools"]
+	case "vsphere":
+		// The vSphere profile template has no criToolsVersion and always
+		// declares k8sAptSource and k8sAptKeyUrl.
+		k8sAptSource = discoverK8sAptSource(h)
+		k8sAptKeyURL = findNonEmptySubmatch(userDataK8sKeyURLRe, userData)
+		if k8sAptSource != "" && k8sAptKeyURL == "" {
+			warnings = append(warnings, "spec.k8sAptSource is a site mirror but k8s_key_url was not found in cloud-init user-data; edit profile k8sAptKeyUrl before apply")
+		}
 	}
 
 	spec := ProfileSpec{
@@ -675,7 +734,7 @@ func discoverProfile(h Host, netInfo networkInfo) (ProfileSpec, []string, error)
 		NTPServers:        parseChronyNTP(h),
 		K8sVersion:        k8sVersion,
 		K8sMinorRepo:      k8sMinor,
-		CriToolsVersion:   versions["cri-tools"],
+		CriToolsVersion:   criToolsVersion,
 		K8sAptSource:      k8sAptSource,
 		K8sAptKeyURL:      k8sAptKeyURL,
 		Containerd:        containerdSpec,

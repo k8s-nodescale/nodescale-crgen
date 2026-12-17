@@ -6,7 +6,7 @@ users:
     lock_passwd: false
     passwd: $6$rounds=4096$MjxA32FWfkKWce6M$lLkqKC0WoVJb2ODYMskDJYzyNWQwxXXQlGSAN3TKiypnv1YEe9ut6gZj207M21baIAxFGZsvfjkE0JYgKwuw61
     ssh_authorized_keys:
-      - ssh-ed25519 some ssh pub key here kion_k8s@support
+      - ssh-ed25519  some ssh pub key here kion_k8s@support
 runcmd:
   - |
     if true; then

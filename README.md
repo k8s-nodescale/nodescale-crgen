@@ -15,8 +15,8 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.1.2            # tags :0.1.2 and :latest
-make image-push TAG=0.1.2
+make image TAG=0.1.3            # tags :0.1.3 and :latest
+make image-push TAG=0.1.3
 ```
 
 The image is `scratch` with a static binary, running as root only because it
@@ -84,19 +84,23 @@ debug profile the same host PID namespace).
   `-wrk-<N>`; the ordinal gives default `replicas`. Pool metadata name is the
   lowercase prefix. CRs are cluster-scoped (no `metadata.namespace`).
 - **Profile**: OS user/uid/gid/gecos and password hash (`/etc/passwd`,
-  `/etc/shadow`), SSH key (authorized_keys), SSH allowed sources and k8s apt key
-  URL from cloud-init user-data (falling back to sshd_config for allow sources),
-  NIC/DNS from netplan and `resolved.conf.d`, NTP from the chrony nodescale
-  block, k8s/cri-tools/containerd versions from dpkg status, containerd sandbox
-  and mirrors from `/etc/containerd` (including `certs.d`), apt mirror from
-  `nodescale.sources`, k8s apt source from `kubernetes.list`, sysctls from
+  `/etc/shadow`), SSH key from cloud-init user-data `ssh_authorized_keys`
+  (preserving its exact spacing for the hash; falls back to
+  `/home/<user>/.ssh/authorized_keys`), SSH allowed sources from cloud-init
+  user-data (falling back to sshd_config), NIC/DNS from netplan and
+  `resolved.conf.d`, NTP from the chrony nodescale block, k8s/cri-tools/
+  containerd versions from dpkg status, containerd sandbox and mirrors from
+  `/etc/containerd` (including `certs.d`), apt mirror from `nodescale.sources`,
+  k8s apt source from `kubernetes.list`, sysctls from
   `/etc/sysctl.d/99-zzz-nodescale.conf`, kernel modules from
   `/etc/modules-load.d/nodescale.conf`.
-- **Profile name** follows the Ansible convention:
+- **Profile name and shape** follow the controller/Ansible templates:
   `<cluster lower>-os-k<k8s digits>-c<containerd digits>-<sha1(to_nice_json(spec))[:8]>`.
   The hash uses Python `json.dumps(spec, indent=4, sort_keys=True)` bytes;
   `kernelModules: []` and `sysctls: {}` are always present in the spec.
-  `criToolsVersion` is included when the `cri-tools` package is installed.
+  The vCD shape includes `criToolsVersion` and omits `k8sAptSource`/
+  `k8sAptKeyUrl`; the vSphere shape omits `criToolsVersion` and includes
+  `k8sAptSource` and `k8sAptKeyUrl`.
 - **Flavor**: `cpus` from `/proc/cpuinfo` (or cpu online), `memoryMB` =
   `ceil(MemTotalMiB / 1024) * 1024`, `osDiskGB` and data disk sizes from
   `/proc/1/mountinfo` + `/sys/class/block` for `/`, `/var`, `/var/lib`.

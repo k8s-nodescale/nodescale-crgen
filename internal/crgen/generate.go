@@ -77,7 +77,7 @@ func Generate(opts Options) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	profileSpec, profileWarnings, err := discoverProfile(h, netInfo)
+	profileSpec, profileWarnings, err := discoverProfile(h, netInfo, provider)
 	if err != nil {
 		return nil, err
 	}

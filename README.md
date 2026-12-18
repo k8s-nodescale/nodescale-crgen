@@ -15,8 +15,8 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.1.3            # tags :0.1.3 and :latest
-make image-push TAG=0.1.3
+make image TAG=0.2.0            # tags :0.1.3 and :latest
+make image-push TAG=0.2.0
 ```
 
 The image is `scratch` with a static binary, running as root only because it

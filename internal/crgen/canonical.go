@@ -41,6 +41,21 @@ func (p ProfileSpec) SpecMap() map[string]any {
 	if len(p.NTPServers) > 0 {
 		m["ntpServers"] = p.NTPServers
 	}
+	if p.Timezone != "" {
+		m["timezone"] = p.Timezone
+	}
+	if p.SSSDConfigRef != nil {
+		m["sssdConfigRef"] = refMap(p.SSSDConfigRef)
+	}
+	if len(p.SudoersGroups) > 0 {
+		m["sudoersGroups"] = p.SudoersGroups
+	}
+	if len(p.AccessGroups) > 0 {
+		m["accessGroups"] = p.AccessGroups
+	}
+	if p.CABundleRef != nil {
+		m["caBundleRef"] = refMap(p.CABundleRef)
+	}
 	if p.CriToolsVersion != "" {
 		m["criToolsVersion"] = p.CriToolsVersion
 	}
@@ -65,6 +80,17 @@ func (p ProfileSpec) SpecMap() map[string]any {
 	}
 	if p.Apt != nil {
 		m["apt"] = map[string]any{"mirror": p.Apt.Mirror}
+	}
+	return m
+}
+
+func refMap(r *ConfigKeyRef) map[string]any {
+	m := map[string]any{"name": r.Name, "key": r.Key}
+	if r.Kind != "" {
+		m["kind"] = r.Kind
+	}
+	if r.Namespace != "" {
+		m["namespace"] = r.Namespace
 	}
 	return m
 }

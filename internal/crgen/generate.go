@@ -17,21 +17,25 @@ const (
 )
 
 type Options struct {
-	Provider   string
-	Template   string
-	HostRoot   string
-	Replicas   *int32
-	VMIPOffset *int
+	Provider      string
+	Template      string
+	HostRoot      string
+	Replicas      *int32
+	VMIPOffset    *int
+	CorpPrefix    string
+	CorpNamespace string
 }
 
 type Manifest struct {
-	Profile       ProfileObject
-	Pool          PoolObject
-	Platform      Platform
-	Warnings      []string
-	ProfileName   string
-	WorkerOrdinal int
-	VMIPOffset    int
+	Profile           ProfileObject
+	Pool              PoolObject
+	CABundleConfigMap *ConfigMapObject
+	SSSDSecret        *SecretObject
+	Platform          Platform
+	Warnings          []string
+	ProfileName       string
+	WorkerOrdinal     int
+	VMIPOffset        int
 }
 
 func Generate(opts Options) (*Manifest, error) {
@@ -82,6 +86,54 @@ func Generate(opts Options) (*Manifest, error) {
 		return nil, err
 	}
 	warnings = append(warnings, profileWarnings...)
+
+	corpPrefix := strings.TrimSpace(opts.CorpPrefix)
+	corpNamespace := strings.TrimSpace(opts.CorpNamespace)
+	if corpNamespace == "" {
+		corpNamespace = "nodescale-system"
+	}
+	corpCABundle := discoverCorpCABundle(h)
+	corpSSSDConfig := discoverSSSDConfig(h)
+	var corpCM *ConfigMapObject
+	var corpSecret *SecretObject
+	if corpPrefix != "" {
+		if corpCABundle != "" {
+			cmName := corpPrefix + "-ca-bundle"
+			corpCM = &ConfigMapObject{
+				APIVersion: "v1",
+				Kind:       "ConfigMap",
+				Metadata:   Metadata{Name: cmName, Namespace: corpNamespace},
+				Data:       map[string]string{"ca-bundle.pem": corpCABundle},
+			}
+			profileSpec.CABundleRef = &ConfigKeyRef{
+				Kind: "ConfigMap", Name: cmName, Namespace: corpNamespace, Key: "ca-bundle.pem",
+			}
+		} else {
+			warnings = append(warnings, "no custom CA certificates found under /usr/local/share/ca-certificates; caBundleRef not emitted")
+		}
+		if corpSSSDConfig != "" {
+			secName := corpPrefix + "-sssd"
+			corpSecret = &SecretObject{
+				APIVersion: "v1",
+				Kind:       "Secret",
+				Metadata:   Metadata{Name: secName, Namespace: corpNamespace},
+				Type:       "Opaque",
+				StringData: map[string]string{"sssd.conf": corpSSSDConfig},
+			}
+			profileSpec.SSSDConfigRef = &ConfigKeyRef{
+				Kind: "Secret", Name: secName, Namespace: corpNamespace, Key: "sssd.conf",
+			}
+		} else {
+			warnings = append(warnings, "no /etc/sssd/sssd.conf found; sssdConfigRef not emitted")
+		}
+	} else {
+		if corpCABundle != "" {
+			warnings = append(warnings, "custom CA certificates found; pass --corp <prefix> to generate the ConfigMap and set caBundleRef")
+		}
+		if corpSSSDConfig != "" {
+			warnings = append(warnings, "/etc/sssd/sssd.conf found; pass --corp <prefix> to generate the Secret and set sssdConfigRef")
+		}
+	}
 
 	nodeOffset, err := offsetInCIDR(netInfo.CIDR, netInfo.NodeIP)
 	if err != nil {
@@ -171,13 +223,15 @@ func Generate(opts Options) (*Manifest, error) {
 	}
 
 	return &Manifest{
-		Profile:       profile,
-		Pool:          pool,
-		Platform:      platform,
-		Warnings:      warnings,
-		ProfileName:   profileName,
-		WorkerOrdinal: id.Ordinal,
-		VMIPOffset:    vmIPOffset,
+		Profile:           profile,
+		Pool:              pool,
+		CABundleConfigMap: corpCM,
+		SSSDSecret:        corpSecret,
+		Platform:          platform,
+		Warnings:          warnings,
+		ProfileName:       profileName,
+		WorkerOrdinal:     id.Ordinal,
+		VMIPOffset:        vmIPOffset,
 	}, nil
 }
 
@@ -217,22 +271,40 @@ func marshalYAMLIndent2(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderYAML returns the two-document manifest: profile first, then pool.
+// RenderYAML returns the manifest documents: optional corporate ConfigMap and
+// Secret first (so kubectl apply creates them before the profile references
+// them), then profile, then pool.
 func (m *Manifest) RenderYAML() ([]byte, error) {
-	profileYAML, err := marshalYAMLIndent2(&m.Profile)
-	if err != nil {
+	var buf bytes.Buffer
+	writeDoc := func(v any) error {
+		raw, err := marshalYAMLIndent2(v)
+		if err != nil {
+			return err
+		}
+		buf.Write(raw)
+		if !bytes.HasSuffix(raw, []byte("\n")) {
+			buf.WriteByte('\n')
+		}
+		buf.WriteString("---\n")
+		return nil
+	}
+	if m.CABundleConfigMap != nil {
+		if err := writeDoc(m.CABundleConfigMap); err != nil {
+			return nil, fmt.Errorf("marshal ca bundle configmap: %w", err)
+		}
+	}
+	if m.SSSDSecret != nil {
+		if err := writeDoc(m.SSSDSecret); err != nil {
+			return nil, fmt.Errorf("marshal sssd secret: %w", err)
+		}
+	}
+	if err := writeDoc(&m.Profile); err != nil {
 		return nil, fmt.Errorf("marshal profile: %w", err)
 	}
 	poolYAML, err := marshalYAMLIndent2(&m.Pool)
 	if err != nil {
 		return nil, fmt.Errorf("marshal pool: %w", err)
 	}
-	var buf bytes.Buffer
-	buf.Write(profileYAML)
-	if !bytes.HasSuffix(profileYAML, []byte("\n")) {
-		buf.WriteByte('\n')
-	}
-	buf.WriteString("---\n")
 	buf.Write(poolYAML)
 	if !bytes.HasSuffix(poolYAML, []byte("\n")) {
 		buf.WriteByte('\n')

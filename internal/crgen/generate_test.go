@@ -132,8 +132,8 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 		Template: "noble-template_1.1.0_k8s",
 		HostRoot: fixture(t, "vsphere"),
 	})
-	if m.ProfileName != "nscl-test-avntg-os-k12815-c1712-61b71000" {
-		t.Fatalf("profile name = %q, want nscl-test-avntg-os-k12815-c1712-61b71000", m.ProfileName)
+	if m.ProfileName != "nscl-test-avntg-os-k12815-c1712-43bc7122" {
+		t.Fatalf("profile name = %q, want nscl-test-avntg-os-k12815-c1712-43bc7122", m.ProfileName)
 	}
 	if len(m.Warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", m.Warnings)
@@ -146,7 +146,7 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 	if got, want := ps.DNS, []string{"10.74.64.91", "10.73.1.45"}; !equalStrings(got, want) {
 		t.Fatalf("dns = %v, want %v", got, want)
 	}
-	if got, want := ps.NTPServers, []string{"10.99.6.3", "10.97.6.3"}; !equalStrings(got, want) {
+	if got, want := ps.NTPServers, []string{"ntp1.mtscloud.local", "10.99.6.3", "10.97.6.3"}; !equalStrings(got, want) {
 		t.Fatalf("ntpServers = %v, want %v", got, want)
 	}
 	if got, want := ps.SSHAllowedSources, []string{"*@10.97.6.219", "*@10.99.231.0/24", "*@10.99.96.64/26"}; !equalStrings(got, want) {
@@ -536,5 +536,105 @@ func copyTree(t *testing.T, src, dst string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCorpArtifactsAndProfileFields(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	writeFile := func(rel, body string) {
+		p := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("etc/timezone", "Europe/Moscow\n")
+	writeFile("etc/sudoers.d/0000-dl-unixauth-l2paas", "%0000-dl-unixauth-l2paas ALL=(ALL:ALL) NOPASSWD: ALL\n")
+	writeFile("etc/security/access.conf", "+:kuberadm:ALL\n+:unixmws:ALL\n+:0000 G Unix Admin:ALL\n-:ALL:ALL\n")
+	writeFile("etc/sssd/sssd.conf", "[sssd]\nservices = nss, pam\ndomains = MSKMTS\n")
+	cert := "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUTEST\n-----END CERTIFICATE-----\n"
+	writeFile("usr/local/share/ca-certificates/class2rootG2.crt", cert)
+
+	m := mustGenerate(t, Options{
+		Provider:      "vsphere",
+		Template:      "noble-template_1.1.0_k8s",
+		HostRoot:      tmp,
+		CorpPrefix:    "k8s-99-kion-puma",
+		CorpNamespace: "nodescale-system",
+	})
+	ps := m.Profile.Spec
+	if ps.Timezone != "Europe/Moscow" {
+		t.Fatalf("timezone = %q", ps.Timezone)
+	}
+	if !equalStrings(ps.SudoersGroups, []string{"0000-dl-unixauth-l2paas"}) {
+		t.Fatalf("sudoersGroups = %v", ps.SudoersGroups)
+	}
+	if !equalStrings(ps.AccessGroups, []string{"unixmws", "0000 G Unix Admin"}) {
+		t.Fatalf("accessGroups = %v", ps.AccessGroups)
+	}
+	if ps.CABundleRef == nil || ps.CABundleRef.Kind != "ConfigMap" || ps.CABundleRef.Name != "k8s-99-kion-puma-ca-bundle" || ps.CABundleRef.Namespace != "nodescale-system" || ps.CABundleRef.Key != "ca-bundle.pem" {
+		t.Fatalf("caBundleRef = %+v", ps.CABundleRef)
+	}
+	if ps.SSSDConfigRef == nil || ps.SSSDConfigRef.Kind != "Secret" || ps.SSSDConfigRef.Name != "k8s-99-kion-puma-sssd" || ps.SSSDConfigRef.Key != "sssd.conf" {
+		t.Fatalf("sssdConfigRef = %+v", ps.SSSDConfigRef)
+	}
+	if m.CABundleConfigMap == nil || m.CABundleConfigMap.Metadata.Namespace != "nodescale-system" {
+		t.Fatalf("ca configmap = %+v", m.CABundleConfigMap)
+	}
+	if m.SSSDSecret == nil || m.SSSDSecret.StringData["sssd.conf"] == "" {
+		t.Fatalf("sssd secret = %+v", m.SSSDSecret)
+	}
+	if len(m.Warnings) != 0 {
+		t.Fatalf("unexpected warnings with --corp: %v", m.Warnings)
+	}
+	out, err := m.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(out))
+	var docs []map[string]any
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode YAML: %v\n%s", err, out)
+		}
+		docs = append(docs, doc)
+	}
+	if len(docs) != 4 {
+		t.Fatalf("documents = %d, want 4: %v", len(docs), out)
+	}
+	wantKinds := []string{"ConfigMap", "Secret", "K8sWorkerProfile", "K8sWorkerPool"}
+	for i, want := range wantKinds {
+		if docs[i]["kind"] != want {
+			t.Fatalf("doc %d kind = %v, want %s", i, docs[i]["kind"], want)
+		}
+	}
+	if !strings.Contains(string(out), "timezone: Europe/Moscow") || !strings.Contains(string(out), "sssdConfigRef:") {
+		t.Fatalf("profile lacks new fields:\n%s", out)
+	}
+
+	// Without --corp the references and secret manifests stay out, with a hint.
+	noCorp := mustGenerate(t, Options{Provider: "vsphere", Template: "noble-template_1.1.0_k8s", HostRoot: tmp})
+	if noCorp.Profile.Spec.CABundleRef != nil || noCorp.Profile.Spec.SSSDConfigRef != nil {
+		t.Fatalf("refs emitted without --corp: %+v", noCorp.Profile.Spec)
+	}
+	if noCorp.Profile.Spec.Timezone != "Europe/Moscow" {
+		t.Fatalf("timezone missing without --corp: %q", noCorp.Profile.Spec.Timezone)
+	}
+	foundHint := false
+	for _, w := range noCorp.Warnings {
+		if strings.Contains(w, "--corp") {
+			foundHint = true
+		}
+	}
+	if !foundHint {
+		t.Fatalf("no --corp hint: %v", noCorp.Warnings)
 	}
 }

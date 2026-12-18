@@ -14,6 +14,11 @@ type ProfileSpec struct {
 	NICName           string            `yaml:"nicName"`
 	DNS               []string          `yaml:"dns,omitempty"`
 	NTPServers        []string          `yaml:"ntpServers,omitempty"`
+	Timezone          string            `yaml:"timezone,omitempty"`
+	SSSDConfigRef     *ConfigKeyRef     `yaml:"sssdConfigRef,omitempty"`
+	SudoersGroups     []string          `yaml:"sudoersGroups,omitempty"`
+	AccessGroups      []string          `yaml:"accessGroups,omitempty"`
+	CABundleRef       *ConfigKeyRef     `yaml:"caBundleRef,omitempty"`
 	K8sVersion        string            `yaml:"k8sVersion"`
 	K8sMinorRepo      string            `yaml:"k8sMinorRepo"`
 	CriToolsVersion   string            `yaml:"criToolsVersion,omitempty"`
@@ -23,6 +28,29 @@ type ProfileSpec struct {
 	Apt               *AptSpec          `yaml:"apt,omitempty"`
 	Sysctls           map[string]string `yaml:"sysctls"`
 	KernelModules     []string          `yaml:"kernelModules"`
+}
+
+type ConfigKeyRef struct {
+	Kind      string `yaml:"kind,omitempty"`
+	Name      string `yaml:"name"`
+	Namespace string `yaml:"namespace,omitempty"`
+	Key       string `yaml:"key"`
+}
+
+type ConfigMapObject struct {
+	APIVersion string            `yaml:"apiVersion"`
+	Kind       string            `yaml:"kind"`
+	Metadata   Metadata          `yaml:"metadata"`
+	Data       map[string]string `yaml:"data"`
+}
+
+type SecretObject struct {
+	APIVersion string            `yaml:"apiVersion"`
+	Kind       string            `yaml:"kind"`
+	Metadata   Metadata          `yaml:"metadata"`
+	Type       string            `yaml:"type,omitempty"`
+	StringData map[string]string `yaml:"stringData,omitempty"`
+	Data       map[string]string `yaml:"data,omitempty"`
 }
 
 type ContainerdSpec struct {
@@ -37,7 +65,8 @@ type AptSpec struct {
 }
 
 type Metadata struct {
-	Name string `yaml:"name"`
+	Name      string `yaml:"name"`
+	Namespace string `yaml:"namespace,omitempty"`
 }
 
 type ProfileObject struct {

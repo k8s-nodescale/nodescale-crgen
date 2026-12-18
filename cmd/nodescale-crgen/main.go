@@ -34,11 +34,13 @@ func (o *optionalInt) Set(s string) error {
 
 func main() {
 	var (
-		provider   string
-		template   string
-		hostRoot   string
-		replicas   optionalInt
-		vmIPOffset optionalInt
+		provider      string
+		template      string
+		hostRoot      string
+		replicas      optionalInt
+		vmIPOffset    optionalInt
+		corpPrefix    string
+		corpNamespace string
 	)
 	fs := flag.NewFlagSet("nodescale-crgen", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -47,6 +49,8 @@ func main() {
 	fs.StringVar(&hostRoot, "host-root", "/host", "root of the host filesystem inside the debug pod")
 	fs.Var(&replicas, "replicas", "override spec.replicas (default: worker ordinal from /etc/hostname)")
 	fs.Var(&vmIPOffset, "vm-ip-offset", "override computed spec.ipPlan.vmIPOffset")
+	fs.StringVar(&corpPrefix, "corp", "", "corporate manifest prefix: emit CA ConfigMap and SSSD Secret and reference them in the profile (e.g. cluster name)")
+	fs.StringVar(&corpNamespace, "corp-namespace", "nodescale-system", "namespace for generated CA ConfigMap and SSSD Secret")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: %s --provider vcd|vsphere --template <name> [flags]\n\nPrints K8sWorkerProfile + K8sWorkerPool YAML to stdout; warnings are YAML comments at the end.\n\n", os.Args[0])
 		fs.PrintDefaults()
@@ -59,9 +63,11 @@ func main() {
 		os.Exit(2)
 	}
 	opts := crgen.Options{
-		Provider: provider,
-		Template: template,
-		HostRoot: hostRoot,
+		Provider:      provider,
+		Template:      template,
+		HostRoot:      hostRoot,
+		CorpPrefix:    corpPrefix,
+		CorpNamespace: corpNamespace,
 	}
 	if replicas.set {
 		if replicas.value < 0 || replicas.value > int(^uint32(0)>>1) {

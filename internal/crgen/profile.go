@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -732,6 +733,9 @@ func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec,
 		NICName:           netInfo.NICName,
 		DNS:               netInfo.DNS,
 		NTPServers:        parseChronyNTP(h),
+		Timezone:          discoverTimezone(h),
+		SudoersGroups:     discoverSudoersGroups(h),
+		AccessGroups:      discoverAccessGroups(h, user.Name),
 		K8sVersion:        k8sVersion,
 		K8sMinorRepo:      k8sMinor,
 		CriToolsVersion:   criToolsVersion,
@@ -761,4 +765,135 @@ func minorRepo(k8sVersion string) string {
 		return ""
 	}
 	return "v" + parts[0] + "." + parts[1]
+}
+
+func discoverTimezone(h Host) string {
+	if raw, ok, err := h.ReadDataOptional("etc/timezone"); err == nil && ok {
+		if tz := strings.TrimSpace(string(raw)); tz != "" {
+			return tz
+		}
+	}
+	link, err := os.Readlink(h.DataPath("etc/localtime"))
+	if err != nil {
+		return ""
+	}
+	link = filepath.ToSlash(link)
+	if i := strings.Index(link, "zoneinfo/"); i >= 0 {
+		return strings.TrimPrefix(link[i+len("zoneinfo/"):], "/")
+	}
+	return ""
+}
+
+var sudoersGroupRe = regexp.MustCompile(`(?m)^\s*%([A-Za-z0-9_.@-]+)\s+ALL=.*NOPASSWD`)
+
+func discoverSudoersGroups(h Host) []string {
+	var files []string
+	files = append(files, "etc/sudoers")
+	if entries, err := os.ReadDir(h.DataDir("etc/sudoers.d")); err == nil {
+		var names []string
+		for _, e := range entries {
+			if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !strings.HasSuffix(e.Name(), "~") {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			files = append(files, "etc/sudoers.d/"+n)
+		}
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, rel := range files {
+		raw, ok, err := h.ReadDataOptional(rel)
+		if err != nil || !ok {
+			continue
+		}
+		for _, m := range sudoersGroupRe.FindAllStringSubmatch(string(raw), -1) {
+			if len(m) > 1 && !seen[m[1]] {
+				seen[m[1]] = true
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
+
+func discoverAccessGroups(h Host, adminUser string) []string {
+	raw, ok, err := h.ReadDataOptional("etc/security/access.conf")
+	if err != nil || !ok {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(raw), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		parts := strings.SplitN(t, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if strings.TrimSpace(parts[0]) != "+" || strings.TrimSpace(parts[2]) != "ALL" {
+			continue
+		}
+		name := strings.TrimSpace(parts[1])
+		if name == "" || name == adminUser || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+var pemCertRe = regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----`)
+
+func discoverCorpCABundle(h Host) string {
+	dir := h.DataDir("usr/local/share/ca-certificates")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && (strings.HasSuffix(e.Name(), ".crt") || strings.HasSuffix(e.Name(), ".pem")) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	var certs []string
+	seen := make(map[string]bool)
+	for _, n := range names {
+		raw, ok, err := h.ReadDataOptional("usr/local/share/ca-certificates/" + n)
+		if err != nil || !ok {
+			continue
+		}
+		for _, block := range pemCertRe.FindAllString(string(raw), -1) {
+			lines := strings.Split(block, "\n")
+			for i := range lines {
+				lines[i] = strings.TrimSpace(lines[i])
+			}
+			norm := strings.Join(lines, "\n")
+			if norm != "" && !seen[norm] {
+				seen[norm] = true
+				certs = append(certs, norm)
+			}
+		}
+	}
+	if len(certs) == 0 {
+		return ""
+	}
+	return strings.Join(certs, "\n") + "\n"
+}
+
+func discoverSSSDConfig(h Host) string {
+	raw, ok, err := h.ReadDataOptional("etc/sssd/sssd.conf")
+	if err != nil || !ok {
+		return ""
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return ""
+	}
+	return string(raw)
 }

@@ -72,6 +72,8 @@ Flags:
 | `--host-root` | `/host` | host filesystem root inside the debug pod |
 | `--replicas` | worker ordinal | override `spec.replicas`; use when running on a worker that is not the highest ordinal |
 | `--vm-ip-offset` | computed | override `spec.ipPlan.vmIPOffset` |
+| `--corp` | empty | corporate manifest prefix (e.g. `k8s-99-kion-puma`): emit `<prefix>-ca-bundle` ConfigMap and `<prefix>-sssd` Secret and set `caBundleRef`/`sssdConfigRef` in the profile |
+| `--corp-namespace` | `nodescale-system` | namespace for the generated corporate ConfigMap/Secret and references |
 
 The node debug pod mounts the host root at `/host` and shares the host kernel;
 if `/host/proc` or `/host/sys` is not exposed by the bind mount, the tool reads
@@ -93,7 +95,16 @@ debug profile the same host PID namespace).
   `/etc/containerd` (including `certs.d`), apt mirror from `nodescale.sources`,
   k8s apt source from `kubernetes.list`, sysctls from
   `/etc/sysctl.d/99-zzz-nodescale.conf`, kernel modules from
-  `/etc/modules-load.d/nodescale.conf`.
+  `/etc/modules-load.d/nodescale.conf`, timezone from `/etc/timezone`/
+  `/etc/localtime`, sudoers groups from `/etc/sudoers.d`, access groups from
+  `/etc/security/access.conf`, and chrony `server`/`pool` sources from
+  `/etc/chrony/chrony.conf` + `sources.d`.
+- **Corporate manifests (`--corp <prefix>`)**: extracts custom CA certs from
+  `/usr/local/share/ca-certificates` into `<prefix>-ca-bundle` ConfigMap and
+  `/etc/sssd/sssd.conf` into `<prefix>-sssd` Secret, and emits them before the
+  profile/pool documents with `caBundleRef`/`sssdConfigRef` set. Without
+  `--corp` no refs are emitted and a warning tells the operator to rerun with
+  the flag.
 - **Profile name and shape** follow the controller/Ansible templates:
   `<cluster lower>-os-k<k8s digits>-c<containerd digits>-<sha1(to_nice_json(spec))[:8]>`.
   The hash uses Python `json.dumps(spec, indent=4, sort_keys=True)` bytes;

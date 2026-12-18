@@ -334,28 +334,40 @@ func parseJoinEndpoint(h Host) (string, error) {
 }
 
 func parseChronyNTP(h Host) []string {
-	raw, ok, err := h.ReadDataOptional("etc/chrony/chrony.conf")
-	if err != nil || !ok {
-		return nil
+	var files []string
+	files = append(files, "etc/chrony/chrony.conf")
+	if entries, err := os.ReadDir(h.DataDir("etc/chrony/sources.d")); err == nil {
+		var names []string
+		for _, e := range entries {
+			if !e.IsDir() && (strings.HasSuffix(e.Name(), ".sources") || strings.HasSuffix(e.Name(), ".conf")) {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			files = append(files, "etc/chrony/sources.d/"+n)
+		}
 	}
 	var out []string
-	inBlock := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "# BEGIN nodescale ntp") {
-			inBlock = true
+	seen := make(map[string]bool)
+	for _, rel := range files {
+		raw, ok, err := h.ReadDataOptional(rel)
+		if err != nil || !ok {
 			continue
 		}
-		if strings.HasPrefix(trim, "# END nodescale ntp") {
-			inBlock = false
-			continue
-		}
-		if !inBlock {
-			continue
-		}
-		fields := strings.Fields(trim)
-		if len(fields) >= 2 && (fields[0] == "server" || fields[0] == "pool") {
-			out = append(out, fields[1])
+		for _, line := range strings.Split(string(raw), "\n") {
+			trim := strings.TrimSpace(line)
+			if trim == "" || strings.HasPrefix(trim, "#") || strings.HasPrefix(trim, ";") {
+				continue
+			}
+			fields := strings.Fields(trim)
+			if len(fields) >= 2 && (strings.EqualFold(fields[0], "server") || strings.EqualFold(fields[0], "pool")) {
+				host := strings.Trim(fields[1], "\"'")
+				if host != "" && !seen[host] {
+					seen[host] = true
+					out = append(out, host)
+				}
+			}
 		}
 	}
 	return out

@@ -1,12 +1,18 @@
 # nodescale-crgen
 
 Standalone Go tool that inspects an already-running worker node and prints a
-two-document YAML manifest with:
+multi-document YAML manifest with:
 
-1. `K8sWorkerProfile` — the OS/runtime declaration derived from the guest files.
-2. `K8sWorkerPool` — the pool that adopts the existing workers.
+1. optional `<prefix>-ca-bundle` ConfigMap — corporate custom CA certificates
+   (only with `--corp <prefix>` when custom CAs exist);
+2. optional `<prefix>-sssd` Secret — `/etc/sssd/sssd.conf` (only with
+   `--corp <prefix>` when the file exists);
+3. `K8sWorkerProfile` — the OS/runtime declaration derived from the guest files;
+4. `K8sWorkerPool` — the pool that adopts the existing workers.
 
-The tool only reads the node's guest files (through `/host` inside a
+Without `--corp`, only the profile and pool are emitted and a warning comment
+tells the operator to rerun with `--corp` if custom CA/SSSD files were found on
+the guest. The tool only reads the node's guest files (through `/host` inside a
 `kubectl debug node/<worker>` pod). It does not talk to the Kubernetes API, does
 not create/apply/patch anything, and stores no cluster objects. Applying the
 printed YAML with `kubectl apply -f` remains a manual step.
@@ -15,7 +21,7 @@ printed YAML with `kubectl apply -f` remains a manual step.
 
 ```bash
 make test build                 # bin/nodescale-crgen
-make image TAG=0.2.0            # tags :0.1.3 and :latest
+make image TAG=0.2.0            # tags :0.2.0 and :latest
 make image-push TAG=0.2.0
 ```
 
@@ -29,12 +35,16 @@ largest `NN`). For example, if the cluster has workers `mycluster-wrk-01`
 through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
+umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:latest \
+  --image=docker.io/werton13/nodescale-crgen:0.2.0 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
+       --corp mycluster \
+       --corp-namespace nodescale-system \
   > nodescale-manifest.yaml
+chmod 600 nodescale-manifest.yaml
 ```
 
 The highest-numbered worker is the right anchor for both pool-level values:
@@ -53,11 +63,21 @@ the range has holes, `--vm-ip-offset` computed from the highest-numbered
 worker's IP. The tool adds a warning comment to the manifest when `/etc/hosts`
 lists a higher worker ordinal than the node it ran on.
 
-Stdout is the complete YAML manifest: warnings are emitted at the end as YAML
-`#` comments (so `kubectl apply` ignores them), and `-q` suppresses kubectl's
-own `Creating debugging pod ...` informational line. The placement fields
-listed in the warning still hold `example.tfvars` values and must be edited
-before applying:
+Stdout is the complete multi-document YAML manifest and is redirected as a
+whole to `nodescale-manifest.yaml`; that is intentional: with `--corp`, the
+ConfigMap and Secret are written before the profile and pool, so a single
+`kubectl apply -f nodescale-manifest.yaml` creates the referenced objects first.
+Warnings are emitted at the end as YAML `#` comments (so `kubectl apply`
+ignores them), and `-q` suppresses kubectl's own
+`Creating debugging pod ...` informational line.
+
+The file contains sensitive material when `--corp` is used: the SSSD Secret's
+`stringData` includes the bind credentials, and the profile contains the OS
+password hash and SSH key. Keep it owner-only (`umask 077` and `chmod 600`),
+never commit it, and delete it after applying. If your process requires the
+corporate objects in a separate file, split the generated documents by `kind`
+before applying; otherwise apply the combined file after editing the placement
+fields listed in the warning comments (they still hold `example.tfvars` values):
 
 ```bash
 kubectl apply -f nodescale-manifest.yaml
@@ -100,11 +120,13 @@ debug profile the same host PID namespace).
   `/etc/security/access.conf`, and chrony `server`/`pool` sources from
   `/etc/chrony/chrony.conf` + `sources.d`.
 - **Corporate manifests (`--corp <prefix>`)**: extracts custom CA certs from
-  `/usr/local/share/ca-certificates` into `<prefix>-ca-bundle` ConfigMap and
-  `/etc/sssd/sssd.conf` into `<prefix>-sssd` Secret, and emits them before the
-  profile/pool documents with `caBundleRef`/`sssdConfigRef` set. Without
-  `--corp` no refs are emitted and a warning tells the operator to rerun with
-  the flag.
+  `/usr/local/share/ca-certificates` into `<prefix>-ca-bundle` ConfigMap (key
+  `ca-bundle.pem`) and `/etc/sssd/sssd.conf` into `<prefix>-sssd` Secret (key
+  `sssd.conf`, in `--corp-namespace`, default `nodescale-system`), and emits
+  them before the profile/pool documents with `caBundleRef`/`sssdConfigRef` set.
+  Without `--corp` no refs are emitted and a warning tells the operator to
+  rerun with the flag; the combined manifest can be applied with one
+  `kubectl apply -f`.
 - **Profile name and shape** follow the controller/Ansible templates:
   `<cluster lower>-os-k<k8s digits>-c<containerd digits>-<sha1(to_nice_json(spec))[:8]>`.
   The hash uses Python `json.dumps(spec, indent=4, sort_keys=True)` bytes;

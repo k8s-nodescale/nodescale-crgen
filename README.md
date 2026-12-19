@@ -47,6 +47,15 @@ kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
 chmod 600 nodescale-manifest.yaml
 ```
 
+`--corp mycluster` is optional and `mycluster` is only the prefix used for the
+generated corporate objects: it emits ConfigMap `mycluster-ca-bundle`, Secret
+`mycluster-sssd` and sets `spec.caBundleRef` / `spec.sssdConfigRef` to them in
+`--corp-namespace` (`nodescale-system` by default). Use the same prefix as the
+cluster/worker names: a cluster with workers `mycluster-wrk-01` ...
+`mycluster-wrk-05` uses `--corp mycluster`. Replace `mycluster` with your own
+prefix; omit `--corp` if you do not want the corporate ConfigMap/Secret
+emitted (a warning will remind you if custom CA or SSSD files were found).
+
 The highest-numbered worker is the right anchor for both pool-level values:
 
 - **`replicas`** defaults to its `/etc/hostname` ordinal, so the pool adopts all

@@ -35,6 +35,10 @@ largest `NN`). For example, if the cluster has workers `mycluster-wrk-01`
 through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 
 ```bash
+# --corp mycluster: optional prefix for generated corporate objects
+#   (mycluster-ca-bundle ConfigMap + mycluster-sssd Secret).
+#   Replace mycluster with your cluster/worker prefix, or omit --corp.
+# --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
   --image=docker.io/werton13/nodescale-crgen:0.2.0 \

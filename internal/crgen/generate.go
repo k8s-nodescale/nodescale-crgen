@@ -333,7 +333,7 @@ func injectPlacementComments(poolYAML []byte, platform Platform) []byte {
 		if f.Comment != "" {
 			comment += ": " + f.Comment
 		}
-		lines = append(lines, fmt.Sprintf("    # %s: %s%s", key, example, comment))
+		lines = append(lines, fmt.Sprintf("    %s: #%s%s", key, example, comment))
 	}
 	block := strings.Join(lines, "\n") + "\n"
 	yaml := string(poolYAML)

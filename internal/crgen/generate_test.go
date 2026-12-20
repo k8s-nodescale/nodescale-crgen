@@ -539,12 +539,12 @@ func TestPlacementPlaceholdersAreCommented(t *testing.T) {
 	text := string(out)
 	for _, want := range []string{
 		"  vsphere:\n",
-		"    # datacenter: 99AVNTG-KION  # EXAMPLE ONLY: replace with the real vCenter datacenter name\n",
-		"    # cluster: 99_6248R-01-KION  # EXAMPLE ONLY: replace with the real vSphere compute cluster\n",
-		"    # datastore: 99DOR01-KION_6248R-01-KION_SSD_16TB_L05  # EXAMPLE ONLY: replace with the real vSphere datastore\n",
-		"    # folder: \"/K8S Infrastructure/K8s-WEB-STAGE-AVNTG\"  # EXAMPLE ONLY: replace with the real vSphere VM folder path\n",
-		"    # network: S_K8s_WEB  # EXAMPLE ONLY: replace with the real vSphere port group\n",
-		"    # host: 99sl201-kion-04.mtscloud.local  # EXAMPLE ONLY: optional ESXi host pin; remove this line if vCenter should choose\n",
+		"    datacenter: #99AVNTG-KION  # EXAMPLE ONLY: replace with the real vCenter datacenter name\n",
+		"    cluster: #99_6248R-01-KION  # EXAMPLE ONLY: replace with the real vSphere compute cluster\n",
+		"    datastore: #99DOR01-KION_6248R-01-KION_SSD_16TB_L05  # EXAMPLE ONLY: replace with the real vSphere datastore\n",
+		"    folder: #\"/K8S Infrastructure/K8s-WEB-STAGE-AVNTG\"  # EXAMPLE ONLY: replace with the real vSphere VM folder path\n",
+		"    network: #S_K8s_WEB  # EXAMPLE ONLY: replace with the real vSphere port group\n",
+		"    host: #99sl201-kion-04.mtscloud.local  # EXAMPLE ONLY: optional ESXi host pin; remove this line if vCenter should choose\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("generated manifest missing %q:\n%s", want, text)
@@ -562,8 +562,8 @@ func TestPlacementPlaceholdersAreCommented(t *testing.T) {
 	text = string(out)
 	for _, want := range []string{
 		"  vcd:\n",
-		"    # org: My-Org-Name  # EXAMPLE ONLY: replace with the real vCD organization\n",
-		"    # orgNetwork: routed-k8s-net  # EXAMPLE ONLY: replace with the real vCD org network\n",
+		"    org: #My-Org-Name  # EXAMPLE ONLY: replace with the real vCD organization\n",
+		"    orgNetwork: #routed-k8s-net  # EXAMPLE ONLY: replace with the real vCD org network\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("generated manifest missing %q:\n%s", want, text)

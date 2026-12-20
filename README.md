@@ -51,7 +51,7 @@ be edited before applying.
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.2.1 \
+  --image=docker.io/werton13/nodescale-crgen:0.2.2 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -72,7 +72,8 @@ template name or inventory path.
 > - `spec.vcd.*` (`org`, `vdc`, `vapp`, `orgNetwork`, `catalog`, `catalogOrg`)
 >   for vCD, or `spec.vsphere.*` (`datacenter`, `cluster`, `datastore`,
 >   `folder`, `network`, optional `resourcePool`, optional `host` pin) for
->   vSphere.
+>   vSphere. The generated placement block contains commented
+>   `# EXAMPLE ONLY` lines: uncomment and replace them with real values.
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.
@@ -116,7 +117,7 @@ registry FQDN; replace it with the actual private registry host before running:
 #   (mycluster-ca-bundle ConfigMap + mycluster-sssd Secret).
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.1 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.2 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -137,7 +138,8 @@ template name or inventory path.
 > - `spec.vcd.*` (`org`, `vdc`, `vapp`, `orgNetwork`, `catalog`, `catalogOrg`)
 >   for vCD, or `spec.vsphere.*` (`datacenter`, `cluster`, `datastore`,
 >   `folder`, `network`, optional `resourcePool`, optional `host` pin) for
->   vSphere.
+>   vSphere. The generated placement block contains commented
+>   `# EXAMPLE ONLY` lines: uncomment and replace them with real values.
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.

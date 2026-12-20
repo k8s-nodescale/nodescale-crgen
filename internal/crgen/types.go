@@ -172,6 +172,7 @@ type Platform struct {
 type WarnField struct {
 	Path    string
 	Example string
+	Comment string
 }
 
 func platformFor(provider string) (Platform, bool) {
@@ -193,11 +194,11 @@ func platformFor(provider string) (Platform, bool) {
 				"/var/lib": 1,
 			},
 			WarnFields: []WarnField{
-				{"spec.vcd.org", "My-Org-Name"},
-				{"spec.vcd.vdc", "My-VDC-Name"},
-				{"spec.vcd.vapp", "mts-k8s-lab"},
-				{"spec.vcd.orgNetwork", "routed-k8s-net"},
-				{"spec.vcd.catalog", "Templates"},
+				{"spec.vcd.org", "My-Org-Name", "replace with the real vCD organization"},
+				{"spec.vcd.vdc", "My-VDC-Name", "replace with the real vCD virtual data center"},
+				{"spec.vcd.vapp", "mts-k8s-lab", "replace with the real vCD vApp"},
+				{"spec.vcd.orgNetwork", "routed-k8s-net", "replace with the real vCD org network"},
+				{"spec.vcd.catalog", "Templates", "replace with the real vCD catalog"},
 			},
 		}, true
 	case "vsphere":
@@ -217,36 +218,15 @@ func platformFor(provider string) (Platform, bool) {
 				"/var/lib": 2,
 			},
 			WarnFields: []WarnField{
-				{"spec.vsphere.datacenter", "99AVNTG-KION"},
-				{"spec.vsphere.cluster", "99_6248R-01-KION"},
-				{"spec.vsphere.datastore", "99DOR01-KION_6248R-01-KION_SSD_16TB_L05"},
-				{"spec.vsphere.folder", "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG"},
-				{"spec.vsphere.network", "S_K8s_WEB"},
-				{"spec.vsphere.host", "99sl201-kion-04.mtscloud.local"},
+				{"spec.vsphere.datacenter", "99AVNTG-KION", "replace with the real vCenter datacenter name"},
+				{"spec.vsphere.cluster", "99_6248R-01-KION", "replace with the real vSphere compute cluster"},
+				{"spec.vsphere.datastore", "99DOR01-KION_6248R-01-KION_SSD_16TB_L05", "replace with the real vSphere datastore"},
+				{"spec.vsphere.folder", "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG", "replace with the real vSphere VM folder path"},
+				{"spec.vsphere.network", "S_K8s_WEB", "replace with the real vSphere port group"},
+				{"spec.vsphere.host", "99sl201-kion-04.mtscloud.local", "optional ESXi host pin; remove this line if vCenter should choose"},
 			},
 		}, true
 	default:
 		return Platform{}, false
-	}
-}
-
-func exampleVCDSpec() *VCDSpec {
-	return &VCDSpec{
-		Org:        "My-Org-Name",
-		VDC:        "My-VDC-Name",
-		VApp:       "mts-k8s-lab",
-		OrgNetwork: "routed-k8s-net",
-		Catalog:    "Templates",
-	}
-}
-
-func exampleVSphereSpec() *VSphereSpec {
-	return &VSphereSpec{
-		Datacenter: "99AVNTG-KION",
-		Cluster:    "99_6248R-01-KION",
-		Datastore:  "99DOR01-KION_6248R-01-KION_SSD_16TB_L05",
-		Folder:     "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG",
-		Network:    "S_K8s_WEB",
-		Host:       "99sl201-kion-04.mtscloud.local",
 	}
 }

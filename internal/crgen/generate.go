@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -211,11 +212,6 @@ func Generate(opts Options) (*Manifest, error) {
 		},
 		IngressPool: map[string]any{},
 	}
-	if provider == "vcd" {
-		poolSpec.VCD = exampleVCDSpec()
-	} else {
-		poolSpec.VSphere = exampleVSphereSpec()
-	}
 	pool := PoolObject{
 		APIVersion: APIVersion,
 		Kind:       KindPool,
@@ -306,6 +302,7 @@ func (m *Manifest) RenderYAML() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal pool: %w", err)
 	}
+	poolYAML = injectPlacementComments(poolYAML, m.Platform)
 	buf.Write(poolYAML)
 	if !bytes.HasSuffix(poolYAML, []byte("\n")) {
 		buf.WriteByte('\n')
@@ -317,6 +314,37 @@ func (m *Manifest) RenderYAML() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// injectPlacementComments inserts the provider placement block as commented-out
+// EXAMPLE ONLY fields. The values are intentionally not active so the manifest
+// cannot silently adopt example tfvars placement data; the operator uncomments
+// and replaces them with the real environment values.
+func injectPlacementComments(poolYAML []byte, platform Platform) []byte {
+	lines := []string{"  " + platform.Name + ":"}
+	for _, f := range platform.WarnFields {
+		key := f.Path
+		if i := strings.LastIndexByte(key, '.'); i >= 0 {
+			key = key[i+1:]
+		}
+		example := f.Example
+		if strings.ContainsAny(example, " \t") {
+			example = strconv.Quote(example)
+		}
+		comment := "  # EXAMPLE ONLY"
+		if f.Comment != "" {
+			comment += ": " + f.Comment
+		}
+		lines = append(lines, fmt.Sprintf("    # %s: %s%s", key, example, comment))
+	}
+	block := strings.Join(lines, "\n") + "\n"
+	yaml := string(poolYAML)
+	const marker = "\n  ipPlan:\n"
+	i := strings.Index(yaml, marker)
+	if i < 0 {
+		return poolYAML
+	}
+	return []byte(yaml[:i+1] + block + yaml[i+1:])
+}
+
 // FormatWarnings renders the warnings as YAML comments, listing derived issues
 // and the platform placement fields that still carry example.tfvars values.
 func (m *Manifest) FormatWarnings() string {
@@ -324,7 +352,7 @@ func (m *Manifest) FormatWarnings() string {
 	for _, w := range m.Warnings {
 		fmt.Fprintf(&raw, "warning: %s\n", w)
 	}
-	fmt.Fprintf(&raw, "WARNING: edit these %s placement fields before kubectl apply (currently example.tfvars values):\n", m.Platform.Name)
+	fmt.Fprintf(&raw, "WARNING: edit these %s placement fields before kubectl apply (the commented EXAMPLE ONLY values in the manifest):\n", m.Platform.Name)
 	for _, f := range m.Platform.WarnFields {
 		fmt.Fprintf(&raw, "  - %s (example: %s)\n", f.Path, f.Example)
 	}

@@ -93,11 +93,8 @@ func TestVCDManifestFromFixture(t *testing.T) {
 	if pool.Spec.Replicas != 5 || pool.Spec.NamePrefix != "KION-WEB-DEVX" || pool.Spec.Provider != "vcd" || pool.Spec.ProfileRef != m.ProfileName {
 		t.Fatalf("unexpected pool identity: %+v", pool.Spec)
 	}
-	if pool.Spec.VCD == nil || *pool.Spec.VCD != *exampleVCDSpec() {
-		t.Fatalf("unexpected vcd placement: %+v", pool.Spec.VCD)
-	}
-	if pool.Spec.VSphere != nil {
-		t.Fatalf("vsphere placement must be nil for vcd")
+	if pool.Spec.VCD != nil || pool.Spec.VSphere != nil {
+		t.Fatalf("placement must be commented examples only, got vcd=%+v vsphere=%+v", pool.Spec.VCD, pool.Spec.VSphere)
 	}
 	fl := pool.Spec.Flavor
 	if fl.CPUs != 2 || fl.MemoryMB != 8192 || fl.OSDiskGB != 20 || fl.CoresPerSocket != 0 || fl.Template != "Ubuntu-24.04-ENG-Server" {
@@ -183,8 +180,8 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 	if pool.Metadata.Name != "nscl-test-avntg" || pool.Spec.NamePrefix != "nscl-test-avntg" || pool.Spec.Provider != "vsphere" || pool.Spec.Replicas != 3 {
 		t.Fatalf("unexpected pool identity: %+v", pool.Spec)
 	}
-	if pool.Spec.VCD != nil || pool.Spec.VSphere == nil || *pool.Spec.VSphere != *exampleVSphereSpec() {
-		t.Fatalf("unexpected vsphere placement: %+v", pool.Spec.VSphere)
+	if pool.Spec.VCD != nil || pool.Spec.VSphere != nil {
+		t.Fatalf("placement must be commented examples only, got vcd=%+v vsphere=%+v", pool.Spec.VCD, pool.Spec.VSphere)
 	}
 	fl := pool.Spec.Flavor
 	if fl.CPUs != 8 || fl.CoresPerSocket != 4 || fl.MemoryMB != 4096 || fl.OSDiskGB != 40 {
@@ -530,6 +527,50 @@ func TestRenderYAMLShapeAndDeterminism(t *testing.T) {
 		if _, ok := poolSpec[forbidden]; ok {
 			t.Fatalf("pool spec unexpectedly contains %q", forbidden)
 		}
+	}
+}
+
+func TestPlacementPlaceholdersAreCommented(t *testing.T) {
+	vsphere := mustGenerate(t, Options{Provider: "vsphere", Template: "noble-template_1.1.0_k8s", HostRoot: fixture(t, "vsphere")})
+	out, err := vsphere.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, want := range []string{
+		"  vsphere:\n",
+		"    # datacenter: 99AVNTG-KION  # EXAMPLE ONLY: replace with the real vCenter datacenter name\n",
+		"    # cluster: 99_6248R-01-KION  # EXAMPLE ONLY: replace with the real vSphere compute cluster\n",
+		"    # datastore: 99DOR01-KION_6248R-01-KION_SSD_16TB_L05  # EXAMPLE ONLY: replace with the real vSphere datastore\n",
+		"    # folder: \"/K8S Infrastructure/K8s-WEB-STAGE-AVNTG\"  # EXAMPLE ONLY: replace with the real vSphere VM folder path\n",
+		"    # network: S_K8s_WEB  # EXAMPLE ONLY: replace with the real vSphere port group\n",
+		"    # host: 99sl201-kion-04.mtscloud.local  # EXAMPLE ONLY: optional ESXi host pin; remove this line if vCenter should choose\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("generated manifest missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "\n    datacenter: 99AVNTG-KION\n") {
+		t.Fatalf("vsphere placeholder must not be an active value:\n%s", text)
+	}
+
+	vcd := mustGenerate(t, Options{Provider: "vcd", Template: "Ubuntu-24.04-ENG-Server", HostRoot: fixture(t, "vcd")})
+	out, err = vcd.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = string(out)
+	for _, want := range []string{
+		"  vcd:\n",
+		"    # org: My-Org-Name  # EXAMPLE ONLY: replace with the real vCD organization\n",
+		"    # orgNetwork: routed-k8s-net  # EXAMPLE ONLY: replace with the real vCD org network\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("generated manifest missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "\n    org: My-Org-Name\n") {
+		t.Fatalf("vcd placeholder must not be an active value:\n%s", text)
 	}
 }
 

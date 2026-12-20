@@ -41,7 +41,7 @@ through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.2.0 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.0 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -105,7 +105,7 @@ Flags:
 | `--host-root` | `/host` | host filesystem root inside the debug pod |
 | `--replicas` | worker ordinal | override `spec.replicas`; use when running on a worker that is not the highest ordinal |
 | `--vm-ip-offset` | computed | override `spec.ipPlan.vmIPOffset` |
-| `--corp` | empty | corporate manifest prefix (e.g. `k8s-99-kion-puma`): emit `<prefix>-ca-bundle` ConfigMap and `<prefix>-sssd` Secret and set `caBundleRef`/`sssdConfigRef` in the profile |
+| `--corp` | empty | corporate manifest prefix (e.g. `mycluster`): emit `<prefix>-ca-bundle` ConfigMap and `<prefix>-sssd` Secret and set `caBundleRef`/`sssdConfigRef` in the profile |
 | `--corp-namespace` | `nodescale-system` | namespace for the generated corporate ConfigMap/Secret and references |
 
 The node debug pod mounts the host root at `/host` and shares the host kernel;

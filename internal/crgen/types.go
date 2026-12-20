@@ -223,7 +223,7 @@ func platformFor(provider string) (Platform, bool) {
 				{"spec.vsphere.datastore", "99DOR01-KION_6248R-01-KION_SSD_16TB_L05", "replace with the real vSphere datastore"},
 				{"spec.vsphere.folder", "/K8S Infrastructure/K8s-WEB-STAGE-AVNTG", "replace with the real vSphere VM folder path"},
 				{"spec.vsphere.network", "S_K8s_WEB", "replace with the real vSphere port group"},
-				{"spec.vsphere.host", "99sl201-kion-04.mtscloud.local", "optional ESXi host pin; remove this line if vCenter should choose"},
+				{"spec.vsphere.host", "99sl201-kion-04.mtscloud.local", "OPTIONAL ESXi host pin; leave empty/omit to let vCenter choose any host in the cluster; setting it pins new workers and narrows capacity pre-flight to this host (existing workers are not moved)"},
 			},
 		}, true
 	default:

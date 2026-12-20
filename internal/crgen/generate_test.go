@@ -544,7 +544,7 @@ func TestPlacementPlaceholdersAreCommented(t *testing.T) {
 		"    datastore: #99DOR01-KION_6248R-01-KION_SSD_16TB_L05  # EXAMPLE ONLY: replace with the real vSphere datastore\n",
 		"    folder: #\"/K8S Infrastructure/K8s-WEB-STAGE-AVNTG\"  # EXAMPLE ONLY: replace with the real vSphere VM folder path\n",
 		"    network: #S_K8s_WEB  # EXAMPLE ONLY: replace with the real vSphere port group\n",
-		"    host: #99sl201-kion-04.mtscloud.local  # EXAMPLE ONLY: optional ESXi host pin; remove this line if vCenter should choose\n",
+		"    host: #99sl201-kion-04.mtscloud.local  # EXAMPLE ONLY: OPTIONAL ESXi host pin; leave empty/omit to let vCenter choose any host in the cluster; setting it pins new workers and narrows capacity pre-flight to this host (existing workers are not moved)\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("generated manifest missing %q:\n%s", want, text)
@@ -590,6 +590,9 @@ func TestWarningsListPlacementFields(t *testing.T) {
 	}
 	if strings.Contains(w, "REPLACE_ME") {
 		t.Fatalf("warning uses REPLACE_ME:\n%s", w)
+	}
+	if !strings.Contains(w, "spec.vsphere.host is OPTIONAL") {
+		t.Fatalf("warning does not explain optional vsphere.host:\n%s", w)
 	}
 }
 

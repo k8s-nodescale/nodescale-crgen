@@ -356,6 +356,9 @@ func (m *Manifest) FormatWarnings() string {
 	for _, f := range m.Platform.WarnFields {
 		fmt.Fprintf(&raw, "  - %s (example: %s)\n", f.Path, f.Example)
 	}
+	if m.Platform.Name == "vsphere" {
+		fmt.Fprintf(&raw, "  - NOTE: spec.vsphere.host is OPTIONAL: leave it empty/omit to let vCenter choose any host in spec.vsphere.cluster; set it only to pin new workers to one ESXi host (this also narrows capacity pre-flight to that host; existing workers are not moved)\n")
+	}
 	fmt.Fprintf(&raw, "  - spec.flavor.template is %q from --template; verify it matches this cluster's template\n", m.Pool.Spec.Flavor.Template)
 	var b strings.Builder
 	for _, line := range strings.Split(strings.TrimSuffix(raw.String(), "\n"), "\n") {

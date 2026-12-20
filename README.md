@@ -51,7 +51,7 @@ be edited before applying.
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.2.3 \
+  --image=docker.io/werton13/nodescale-crgen:0.2.4 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -75,6 +75,10 @@ template name or inventory path.
 >   vSphere. The generated placement block shows keys with example values in
 >   comments (`field: #example  # EXAMPLE ONLY: ...`): replace them with real
 >   values.
+> - `spec.vsphere.host` is **optional**: leave it empty or omit it to let
+>   vCenter choose any host in `spec.vsphere.cluster`; set it only to pin new
+>   workers to one ESXi host (this also narrows capacity pre-flight to that
+>   host; existing workers are not moved).
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.
@@ -118,7 +122,7 @@ registry FQDN; replace it with the actual private registry host before running:
 #   (mycluster-ca-bundle ConfigMap + mycluster-sssd Secret).
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.3 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.4 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -139,8 +143,13 @@ template name or inventory path.
 > - `spec.vcd.*` (`org`, `vdc`, `vapp`, `orgNetwork`, `catalog`, `catalogOrg`)
 >   for vCD, or `spec.vsphere.*` (`datacenter`, `cluster`, `datastore`,
 >   `folder`, `network`, optional `resourcePool`, optional `host` pin) for
->   vSphere. The generated placement block contains commented
->   `# EXAMPLE ONLY` lines: uncomment and replace them with real values.
+>   vSphere. The generated placement block shows keys with example values in
+>   comments (`field: #example  # EXAMPLE ONLY: ...`): replace them with real
+>   values.
+> - `spec.vsphere.host` is **optional**: leave it empty or omit it to let
+>   vCenter choose any host in `spec.vsphere.cluster`; set it only to pin new
+>   workers to one ESXi host (this also narrows capacity pre-flight to that
+>   host; existing workers are not moved).
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.

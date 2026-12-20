@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -51,6 +52,104 @@ type netplanCandidate struct {
 	Network  *net.IPNet
 	DNS      []string
 	Gateways []string
+}
+
+// hostInterfaceNames lists the host's non-loopback network interfaces from
+// /sys/class/net (with /proc/net/dev as fallback). The netplan map key is only
+// an arbitrary ID; old vSphere images use "nics" with match.name: ens*, while
+// the real guest interface is ens192.
+func hostInterfaceNames(h Host) []string {
+	seen := map[string]bool{}
+	if entries, err := os.ReadDir(h.RuntimeDir("sys/class/net")); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if name != "" && name != "lo" && !strings.HasPrefix(name, ".") {
+				seen[name] = true
+			}
+		}
+	}
+	if len(seen) == 0 {
+		if raw, err := h.ReadRuntime("proc/net/dev"); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if i := strings.IndexByte(line, ':'); i > 0 {
+					name := strings.TrimSpace(line[:i])
+					if name != "" && name != "lo" {
+						seen[name] = true
+					}
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// resolveNetplanNIC returns the kernel interface name for a netplan ethernet
+// entry. If the key is already a real interface, it is used as-is; otherwise
+// match.name (glob) or match.macaddress is resolved against the host.
+func resolveNetplanNIC(h Host, key string, cfg map[string]any) string {
+	interfaces := hostInterfaceNames(h)
+	for _, iface := range interfaces {
+		if iface == key {
+			return key
+		}
+	}
+	match, ok := asMap(cfg["match"])
+	if ok {
+		if patterns := asStrings(match["name"]); len(patterns) > 0 {
+			var matches []string
+			for _, iface := range interfaces {
+				for _, pattern := range patterns {
+					pattern = strings.TrimSpace(pattern)
+					if pattern == "" {
+						continue
+					}
+					if ok, err := path.Match(pattern, iface); err == nil && ok {
+						matches = append(matches, iface)
+						break
+					}
+				}
+			}
+			if len(matches) == 1 {
+				return matches[0]
+			}
+			if len(matches) > 1 {
+				var up []string
+				for _, iface := range matches {
+					raw, err := h.ReadRuntime("sys/class/net/" + iface + "/operstate")
+					if err == nil && strings.TrimSpace(string(raw)) == "up" {
+						up = append(up, iface)
+					}
+				}
+				if len(up) == 1 {
+					return up[0]
+				}
+				return matches[0]
+			}
+		}
+		if macs := asStrings(match["macaddress"]); len(macs) > 0 {
+			for _, iface := range interfaces {
+				raw, err := h.ReadRuntime("sys/class/net/" + iface + "/address")
+				if err != nil {
+					continue
+				}
+				addr := strings.TrimSpace(string(raw))
+				for _, want := range macs {
+					if strings.EqualFold(addr, strings.TrimSpace(want)) {
+						return iface
+					}
+				}
+			}
+		}
+	}
+	if len(interfaces) == 1 {
+		return interfaces[0]
+	}
+	return key
 }
 
 func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
@@ -105,6 +204,7 @@ func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
 			if !ok {
 				continue
 			}
+			resolvedNIC := resolveNetplanNIC(h, nic, cfg)
 			addrs := asStrings(cfg["addresses"])
 			var dns []string
 			if ns, ok := asMap(cfg["nameservers"]); ok {
@@ -118,7 +218,7 @@ func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
 				}
 				out = append(out, netplanCandidate{
 					File:     name,
-					NIC:      nic,
+					NIC:      resolvedNIC,
 					Address:  addr,
 					IP:       ip.To4(),
 					Network:  ipnet,

@@ -457,6 +457,30 @@ func TestGatewayExtractionForms(t *testing.T) {
 	}
 }
 
+func TestResolvesNetplanMatchedNIC(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	// Old vSphere metadata wrote the netplan map key as "nics" with
+	// match.name: ens*; the real host interface is ens192.
+	if err := os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte(
+		"network:\n  version: 2\n  ethernets:\n    nics:\n      match:\n        name: ens*\n      dhcp4: no\n      addresses: [10.99.96.113/26]\n      gateway4: 10.99.96.65\n      nameservers:\n        addresses: [10.74.64.91, 10.73.1.45]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "sys/class/net/ens192"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "sys/class/net/lo"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	m := mustGenerate(t, Options{Provider: "vsphere", Template: "t", HostRoot: tmp})
+	if got := m.Profile.Spec.NICName; got != "ens192" {
+		t.Fatalf("nicName = %q, want ens192", got)
+	}
+	if got := m.Pool.Spec.IPPlan.Gateway; got != "10.99.96.65" {
+		t.Fatalf("gateway = %q, want 10.99.96.65", got)
+	}
+}
+
 func TestRenderYAMLShapeAndDeterminism(t *testing.T) {
 	opts := Options{Provider: "vcd", Template: "Ubuntu-24.04-ENG-Server", HostRoot: fixture(t, "vcd")}
 	m1 := mustGenerate(t, opts)

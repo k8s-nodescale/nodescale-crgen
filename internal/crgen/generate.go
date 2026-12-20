@@ -184,6 +184,7 @@ func Generate(opts Options) (*Manifest, error) {
 	}
 	ipPlan := IPPlanSpec{
 		CIDR:         netInfo.CIDR.String(),
+		Gateway:      netInfo.Gateway,
 		VMIPOffset:   vmIPOffset,
 		DVMOffset:    platform.DVMOffset,
 		MNodeOffset:  platform.MNodeOffset,

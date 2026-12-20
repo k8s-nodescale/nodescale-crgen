@@ -44,12 +44,13 @@ func readIdentity(h Host) (hostIdentity, error) {
 }
 
 type netplanCandidate struct {
-	File    string
-	NIC     string
-	Address string
-	IP      net.IP
-	Network *net.IPNet
-	DNS     []string
+	File     string
+	NIC      string
+	Address  string
+	IP       net.IP
+	Network  *net.IPNet
+	DNS      []string
+	Gateways []string
 }
 
 func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
@@ -109,23 +110,119 @@ func parseNetplanCandidates(h Host) ([]netplanCandidate, error) {
 			if ns, ok := asMap(cfg["nameservers"]); ok {
 				dns = asStrings(ns["addresses"])
 			}
+			gateways := parseNetplanGateways(cfg)
 			for _, addr := range addrs {
 				ip, ipnet, err := net.ParseCIDR(addr)
 				if err != nil || ip.To4() == nil {
 					continue
 				}
 				out = append(out, netplanCandidate{
-					File:    name,
-					NIC:     nic,
-					Address: addr,
-					IP:      ip.To4(),
-					Network: ipnet,
-					DNS:     dns,
+					File:     name,
+					NIC:      nic,
+					Address:  addr,
+					IP:       ip.To4(),
+					Network:  ipnet,
+					DNS:      dns,
+					Gateways: gateways,
 				})
 			}
 		}
 	}
 	return out, nil
+}
+
+// parseNetplanGateways extracts IPv4 default-gateway candidates from one
+// Ethernet interface definition: the modern routes list (to: default or
+// 0.0.0.0/0, via: <ipv4>) and the legacy gateway4 key.
+func parseNetplanGateways(cfg map[string]any) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		ip := net.ParseIP(raw)
+		if ip == nil || ip.To4() == nil {
+			return
+		}
+		gw := ip.To4().String()
+		if !seen[gw] {
+			seen[gw] = true
+			out = append(out, gw)
+		}
+	}
+	if raw, ok := cfg["gateway4"]; ok {
+		if gw, ok := raw.(string); ok {
+			add(gw)
+		}
+	}
+	if rawRoutes, ok := cfg["routes"]; ok {
+		routes := asSlice(rawRoutes)
+		for _, item := range routes {
+			route, ok := asMap(item)
+			if !ok {
+				continue
+			}
+			to, _ := route["to"].(string)
+			to = strings.TrimSpace(to)
+			if !strings.EqualFold(to, "default") && to != "0.0.0.0/0" {
+				continue
+			}
+			via, _ := route["via"].(string)
+			add(via)
+		}
+	}
+	return out
+}
+
+func asSlice(v any) []any {
+	switch t := v.(type) {
+	case []any:
+		return t
+	case []string:
+		out := make([]any, 0, len(t))
+		for _, s := range t {
+			out = append(out, s)
+		}
+		return out
+	case nil:
+		return nil
+	default:
+		return []any{t}
+	}
+}
+
+func uniqueStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func usableGatewayIP(network *net.IPNet, raw string) (string, error) {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil || ip.To4() == nil {
+		return "", fmt.Errorf("not an IPv4 address")
+	}
+	if network == nil {
+		return "", fmt.Errorf("no CIDR available")
+	}
+	off, err := offsetInCIDR(network, ip)
+	if err != nil {
+		return "", err
+	}
+	ones, bits := network.Mask.Size()
+	if bits == 32 && ones >= 0 {
+		total := 1 << uint(32-ones)
+		if off == 0 || off == total-1 {
+			return "", fmt.Errorf("network or broadcast address of %s", network.String())
+		}
+	}
+	return ip.To4().String(), nil
 }
 
 func asMap(v any) (map[string]any, bool) {
@@ -210,6 +307,7 @@ type networkInfo struct {
 	NICName          string
 	NodeIP           net.IP
 	CIDR             *net.IPNet
+	Gateway          string
 	DNS              []string
 	MasterCount      int32
 	MaxWorkerOrdinal int
@@ -253,6 +351,40 @@ func discoverNetwork(h Host, id hostIdentity) (networkInfo, []string, error) {
 		chosen = &candidates[0]
 	}
 
+	// Netplan may split interface config across files; if the chosen file has
+	// no route, look for the gateway in other candidates with the same NIC/IP.
+	gateways := uniqueStrings(chosen.Gateways)
+	if len(gateways) == 0 {
+		var fromSiblings []string
+		for i := range candidates {
+			c := &candidates[i]
+			if c.NIC == chosen.NIC && c.IP.Equal(chosen.IP) {
+				fromSiblings = append(fromSiblings, c.Gateways...)
+			}
+		}
+		gateways = uniqueStrings(fromSiblings)
+	}
+	gateway := ""
+	switch len(gateways) {
+	case 0:
+		warnings = append(warnings, fmt.Sprintf(
+			"no IPv4 default gateway found in /etc/netplan for %s (%s); add spec.ipPlan.gateway manually",
+			chosen.NIC, chosen.Address))
+	case 1:
+		gw, err := usableGatewayIP(chosen.Network, gateways[0])
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf(
+				"default gateway %s on %s is not usable in %s (%v); spec.ipPlan.gateway not emitted",
+				gateways[0], chosen.NIC, chosen.Network.String(), err))
+		} else {
+			gateway = gw
+		}
+	default:
+		warnings = append(warnings, fmt.Sprintf(
+			"multiple IPv4 default gateways found in /etc/netplan for %s (%s): %s; spec.ipPlan.gateway not emitted - add it manually",
+			chosen.NIC, chosen.Address, strings.Join(gateways, ", ")))
+	}
+
 	dns := parseResolvedDNS(h)
 	if len(dns) == 0 {
 		dns = chosen.DNS
@@ -262,6 +394,7 @@ func discoverNetwork(h Host, id hostIdentity) (networkInfo, []string, error) {
 		NICName:          chosen.NIC,
 		NodeIP:           chosen.IP,
 		CIDR:             chosen.Network,
+		Gateway:          gateway,
 		DNS:              dns,
 		MasterCount:      int32(masterCount),
 		MaxWorkerOrdinal: maxWorkerOrdinal,

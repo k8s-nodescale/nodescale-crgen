@@ -113,6 +113,7 @@ type VSphereSpec struct {
 
 type IPPlanSpec struct {
 	CIDR         string   `yaml:"cidr"`
+	Gateway      string   `yaml:"gateway,omitempty"`
 	VMIPOffset   int      `yaml:"vmIPOffset"`
 	DVMOffset    int      `yaml:"dvmOffset"`
 	MNodeOffset  int      `yaml:"mNodeOffset"`

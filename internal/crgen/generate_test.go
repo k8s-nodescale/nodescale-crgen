@@ -111,7 +111,7 @@ func TestVCDManifestFromFixture(t *testing.T) {
 		t.Fatalf("unexpected disks: %+v", fl.Disks)
 	}
 	ip := pool.Spec.IPPlan
-	if ip.CIDR != "192.168.100.0/24" || ip.VMIPOffset != 0 || ip.DVMOffset != -3 || ip.IngressLB != 3 || ip.KubeAPILB != 2 ||
+	if ip.CIDR != "192.168.100.0/24" || ip.Gateway != "192.168.100.1" || ip.VMIPOffset != 0 || ip.DVMOffset != -3 || ip.IngressLB != 3 || ip.KubeAPILB != 2 ||
 		ip.LBNodeOffset != 0 || ip.LBNodeCount != 0 || ip.MNodeOffset != 4 || ip.WNodeOffset != 7 || ip.MasterCount != 3 || ip.NodeCount != 10 {
 		t.Fatalf("unexpected ipPlan: %+v", ip)
 	}
@@ -196,7 +196,7 @@ func TestVSphereManifestFromFixture(t *testing.T) {
 		t.Fatalf("unexpected disks: %+v", fl.Disks)
 	}
 	ip := pool.Spec.IPPlan
-	if ip.CIDR != "10.99.96.64/26" || ip.VMIPOffset != 37 || ip.DVMOffset != 2 || ip.IngressLB != 0 || ip.KubeAPILB != 3 ||
+	if ip.CIDR != "10.99.96.64/26" || ip.Gateway != "10.99.96.65" || ip.VMIPOffset != 37 || ip.DVMOffset != 2 || ip.IngressLB != 0 || ip.KubeAPILB != 3 ||
 		ip.LBNodeOffset != 5 || ip.LBNodeCount != 2 || ip.MNodeOffset != 7 || ip.WNodeOffset != 10 || ip.MasterCount != 3 || ip.NodeCount != 10 {
 		t.Fatalf("unexpected ipPlan: %+v", ip)
 	}
@@ -407,6 +407,56 @@ func TestValidationErrors(t *testing.T) {
 	}
 	if _, err := Generate(Options{Provider: "vcd", HostRoot: fixture(t, "vcd")}); err == nil || !strings.Contains(err.Error(), "--template") {
 		t.Fatalf("missing template error = %v", err)
+	}
+}
+
+func TestGatewayExtractionForms(t *testing.T) {
+	// Legacy netplan gateway4.
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vcd"), tmp)
+	err := os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte(
+		"network:\n  version: 2\n  ethernets:\n    ens192:\n      addresses: [192.168.100.11/24]\n      gateway4: 192.168.100.1\n      nameservers:\n        addresses: [77.88.8.8]\n"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mustGenerate(t, Options{Provider: "vcd", Template: "t", HostRoot: tmp})
+	if m.Pool.Spec.IPPlan.Gateway != "192.168.100.1" {
+		t.Fatalf("legacy gateway4 = %q, want 192.168.100.1", m.Pool.Spec.IPPlan.Gateway)
+	}
+
+	// Explicit 0.0.0.0/0 route form.
+	tmp = t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	err = os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte(
+		"network:\n  version: 2\n  ethernets:\n    ens192:\n      addresses: [10.99.96.113/26]\n      routes:\n        - to: 0.0.0.0/0\n          via: 10.99.96.65\n      nameservers:\n        addresses: [10.74.64.91]\n"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = mustGenerate(t, Options{Provider: "vsphere", Template: "t", HostRoot: tmp})
+	if m.Pool.Spec.IPPlan.Gateway != "10.99.96.65" {
+		t.Fatalf("0.0.0.0/0 gateway = %q, want 10.99.96.65", m.Pool.Spec.IPPlan.Gateway)
+	}
+
+	// Missing default gateway: warn and leave the field empty.
+	tmp = t.TempDir()
+	copyTree(t, fixture(t, "vcd"), tmp)
+	err = os.WriteFile(filepath.Join(tmp, "etc/netplan/01-netplan.yaml"), []byte(
+		"network: {version: 2, ethernets: { ens192: {addresses: [192.168.100.11/24], nameservers: {addresses: [77.88.8.8]}}}}\n"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = mustGenerate(t, Options{Provider: "vcd", Template: "t", HostRoot: tmp})
+	if m.Pool.Spec.IPPlan.Gateway != "" {
+		t.Fatalf("missing gateway = %q, want empty", m.Pool.Spec.IPPlan.Gateway)
+	}
+	found := false
+	for _, w := range m.Warnings {
+		if strings.Contains(w, "no IPv4 default gateway found") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing no-gateway warning: %v", m.Warnings)
 	}
 }
 

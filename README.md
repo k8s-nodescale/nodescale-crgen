@@ -15,7 +15,9 @@ The output can contain up to four documents, in this order:
 2. optional `<prefix>-sssd` Secret — `/etc/sssd/sssd.conf` (only with
    `--corp <prefix>`, when the file exists);
 3. `K8sWorkerProfile` — the OS/runtime declaration derived from the guest;
-4. `K8sWorkerPool` — the pool that adopts the existing workers.
+4. `K8sWorkerPool` — the pool that adopts the existing workers; its
+   `spec.ipPlan.gateway` is derived from the default route in the selected
+   netplan interface.
 
 `--corp <prefix>` controls the corporate objects: for example `--corp mycluster`
 emits `mycluster-ca-bundle` and `mycluster-sssd` and points the profile at them
@@ -49,7 +51,7 @@ be edited before applying.
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.2.0 \
+  --image=docker.io/werton13/nodescale-crgen:0.2.1 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -74,9 +76,10 @@ template name or inventory path.
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.
-> - `spec.ipPlan.*` — `cidr`, `vmIPOffset`, `wNodeOffset`, `mNodeOffset`,
->   `kubeapiLB`, `nodeCount`, and `reserved[]`; add `gateway` when the gateway
->   is not the first host.
+> - `spec.ipPlan.*` — `cidr`, `gateway` (derived from the netplan default
+>   route; verify it matches the real gateway, and set it manually if a warning
+>   says it could not be detected), `vmIPOffset`, `wNodeOffset`, `mNodeOffset`,
+>   `kubeapiLB`, `nodeCount`, and `reserved[]`.
 > - `spec.join.endpoint` and `spec.join.labels` — verify the API endpoint and
 >   node labels match the target cluster.
 > - Profile values — `osUser`, UID/GID/GECOS, password hash, SSH key/allow
@@ -113,7 +116,7 @@ registry FQDN; replace it with the actual private registry host before running:
 #   (mycluster-ca-bundle ConfigMap + mycluster-sssd Secret).
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.0 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.1 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -138,9 +141,10 @@ template name or inventory path.
 > - `spec.flavor.template` — must match the cluster's actual VM template or
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.
-> - `spec.ipPlan.*` — `cidr`, `vmIPOffset`, `wNodeOffset`, `mNodeOffset`,
->   `kubeapiLB`, `nodeCount`, and `reserved[]`; add `gateway` when the gateway
->   is not the first host.
+> - `spec.ipPlan.*` — `cidr`, `gateway` (derived from the netplan default
+>   route; verify it matches the real gateway, and set it manually if a warning
+>   says it could not be detected), `vmIPOffset`, `wNodeOffset`, `mNodeOffset`,
+>   `kubeapiLB`, `nodeCount`, and `reserved[]`.
 > - `spec.join.endpoint` and `spec.join.labels` — verify the API endpoint and
 >   node labels match the target cluster.
 > - Profile values — `osUser`, UID/GID/GECOS, password hash, SSH key/allow

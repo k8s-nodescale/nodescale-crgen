@@ -377,6 +377,56 @@ func isPublicK8sAptSource(rawURL string) bool {
 	return strings.Contains(rawURL, "pkgs.k8s.io/")
 }
 
+// discoverK8sAptKeyURL returns the Kubernetes apt key URL. The cloud-init
+// user-data is preferred (some Terraform images carry k8s_key_url there); on
+// the standard Terraform/Ansible vSphere workers the key URL is only in the
+// Ansible dictionary, but the guest's kubernetes.list carries the Nexus
+// repository URL, from which the matching hosted-repokeys key URL follows the
+// site's naming convention:
+//
+//	<scheme>://<host>/repository/k8s.core.stable.v1.28
+//	-> <scheme>://<host>/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg
+func discoverK8sAptKeyURL(userData, aptSource, k8sVersion string) string {
+	if keyURL := findNonEmptySubmatch(userDataK8sKeyURLRe, userData); keyURL != "" {
+		return keyURL
+	}
+	if aptSource == "" || isPublicK8sAptSource(aptSource) {
+		return ""
+	}
+	u, err := url.Parse(aptSource)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	minor := ""
+	for _, segment := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		const marker = "k8s.core.stable.v"
+		if i := strings.Index(segment, marker); i >= 0 {
+			version := segment[i+len(marker):]
+			if j := strings.LastIndexByte(version, '.'); j >= 0 {
+				minor = version[j+1:]
+			} else {
+				minor = version
+			}
+			break
+		}
+	}
+	if minor == "" {
+		parts := strings.Split(strings.TrimSpace(k8sVersion), ".")
+		if len(parts) >= 2 {
+			minor = parts[1]
+		}
+	}
+	if minor == "" {
+		return ""
+	}
+	for _, r := range minor {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return u.Scheme + "://" + u.Host + "/repository/hosted-repokeys/apt-kubernetes-" + minor + "/kubernetes-apt-keyring.gpg"
+}
+
 func discoverK8sAptSource(h Host) string {
 	var candidates []string
 	if raw, ok, err := h.ReadDataOptional("etc/apt/sources.list.d/kubernetes.list"); err == nil && ok {
@@ -716,9 +766,9 @@ func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec,
 		// The vSphere profile template has no criToolsVersion and always
 		// declares k8sAptSource and k8sAptKeyUrl.
 		k8sAptSource = discoverK8sAptSource(h)
-		k8sAptKeyURL = findNonEmptySubmatch(userDataK8sKeyURLRe, userData)
+		k8sAptKeyURL = discoverK8sAptKeyURL(userData, k8sAptSource, k8sVersion)
 		if k8sAptSource != "" && k8sAptKeyURL == "" {
-			warnings = append(warnings, "spec.k8sAptSource is a site mirror but k8s_key_url was not found in cloud-init user-data; edit profile k8sAptKeyUrl before apply")
+			warnings = append(warnings, "spec.k8sAptSource is a site mirror but k8s_key_url was not found in cloud-init user-data and could not be derived from the apt source; set profile k8sAptKeyUrl before apply")
 		}
 	}
 

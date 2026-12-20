@@ -457,6 +457,22 @@ func TestGatewayExtractionForms(t *testing.T) {
 	}
 }
 
+func TestDerivesK8sAptKeyURLFromAptSource(t *testing.T) {
+	got := discoverK8sAptKeyURL("", "https://nexus.services.mts.ru/repository/k8s.core.stable.v1.28", "1.28.15-1.1")
+	want := "https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg"
+	if got != want {
+		t.Fatalf("derived key URL = %q, want %q", got, want)
+	}
+	got = discoverK8sAptKeyURL("", "https://nexus.services.mts.ru/repository/k8s.core.stable.v1.35", "1.35.6-1.1")
+	want = "https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-35/kubernetes-apt-keyring.gpg"
+	if got != want {
+		t.Fatalf("derived key URL = %q, want %q", got, want)
+	}
+	if got := discoverK8sAptKeyURL("", "https://pkgs.k8s.io/core:/stable:/v1.28/deb", "1.28.15-1.1"); got != "" {
+		t.Fatalf("public source key URL = %q, want empty", got)
+	}
+}
+
 func TestResolvesNetplanMatchedNIC(t *testing.T) {
 	tmp := t.TempDir()
 	copyTree(t, fixture(t, "vsphere"), tmp)

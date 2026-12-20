@@ -41,7 +41,7 @@ through `mycluster-wrk-05`, run the command on `mycluster-wrk-05`:
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.0 \
+  --image=docker.io/werton13/nodescale-crgen:0.2.0 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \

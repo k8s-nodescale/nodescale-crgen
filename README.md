@@ -23,13 +23,6 @@ in `--corp-namespace` (default `nodescale-system`). Without `--corp`, only the
 profile and pool are emitted, with a warning comment if custom CA/SSSD files
 were found. Warnings at the end of the stream are YAML `#` comments.
 
-Run the tool on the **highest-numbered worker** (the `-wrk-NN` with the largest
-`NN`): `spec.replicas` and `spec.ipPlan.vmIPOffset` are anchored after that
-worker so newly created nodes continue after the last occupied address. Negative
-computed offsets and negative `--vm-ip-offset` overrides are rejected. The
-placement fields in `K8sWorkerPool` still carry example tfvars values and must
-be edited before applying.
-
 ## How to Use
 
 Run from a machine with `kubectl` access to the cluster. The examples use the
@@ -38,6 +31,13 @@ generic cluster prefix `mycluster` and the combined output file
 `--corp mycluster` is optional — omit `--corp` if you do not want the corporate
 ConfigMap/Secret emitted. The output can contain sensitive values, so write it
 owner-only (`umask 077`, `chmod 600`).
+
+Run the tool on the **highest-numbered worker** (the `-wrk-NN` with the largest
+`NN`): `spec.replicas` and `spec.ipPlan.vmIPOffset` are anchored after that
+worker so newly created nodes continue after the last occupied address. Negative
+computed offsets and negative `--vm-ip-offset` overrides are rejected. The
+placement fields in `K8sWorkerPool` still carry example tfvars values and must
+be edited before applying.
 
 <details>
 <summary><b>Option 1 — Public environment (Docker Hub image)</b></summary>
@@ -139,12 +139,12 @@ template name or inventory path.
 >   inventory path (from `--template`); also review `cpus`, `memoryMB`,
 >   `osDiskGB`, `coresPerSocket` and `disks[]` if your cluster differs.
 > - `spec.ipPlan.*` — `cidr`, `vmIPOffset`, `wNodeOffset`, `mNodeOffset`,
->   `kubeapiLB`, `dns`/`gateway` when the gateway is not the first host
->   (`spec.ipPlan.gateway`), `nodeCount`, and `reserved[]`.
+>   `kubeapiLB`, `nodeCount`, and `reserved[]`; add `gateway` when the gateway
+>   is not the first host.
 > - `spec.join.endpoint` and `spec.join.labels` — verify the API endpoint and
 >   node labels match the target cluster.
 > - Profile values — `osUser`, UID/GID/GECOS, password hash, SSH key/allow
->   sources, versions, mirrors, sysctls, kernel modules, `caBundleRef` and
+>   sources, DNS, versions, mirrors, sysctls, kernel modules, `caBundleRef` and
 >   `sssdConfigRef`; verify the generated profile matches the guest and the
 >   corporate prefix/namespace.
 > - `spec.capacity`, `spec.scaleDown`, `spec.reconciliation`, `spec.rollout`
@@ -164,7 +164,8 @@ kubectl apply -f NODESCALE_all.yaml
 
 </details>
 
-### Flags
+<details>
+<summary><b>Flags</b></summary>
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -176,7 +177,10 @@ kubectl apply -f NODESCALE_all.yaml
 | `--corp` | empty | corporate manifest prefix (e.g. `mycluster`): emit `<prefix>-ca-bundle` ConfigMap and `<prefix>-sssd` Secret and set `caBundleRef`/`sssdConfigRef` in the profile |
 | `--corp-namespace` | `nodescale-system` | namespace for the generated corporate ConfigMap/Secret and references |
 
-## Optional helpers
+</details>
+
+<details>
+<summary><b>Optional helpers</b></summary>
 
 ### Split a combined manifest into corporate and CR files
 
@@ -197,8 +201,9 @@ yq eval 'select(.kind == "K8sWorkerProfile" or .kind == "K8sWorkerPool")' \
 chmod 600 NODESCALE_corp.yaml NODESCALE_crs.yaml
 ```
 
-Apply the corporate file first when it is non-empty, then the CR manifest after
-editing its placement fields:
+> [!CAUTION]
+> **Apply the corporate file first when it is non-empty, then the CR manifest
+> after editing its placement fields:**
 
 ```bash
 [ -s NODESCALE_corp.yaml ] && kubectl apply -f NODESCALE_corp.yaml
@@ -208,3 +213,5 @@ kubectl apply -f NODESCALE_crs.yaml
 Both files remain sensitive (`NODESCALE_corp.yaml` contains the SSSD Secret and
 `NODESCALE_crs.yaml` contains the profile password hash/SSH key); keep them
 owner-only and do not commit them.
+
+</details>

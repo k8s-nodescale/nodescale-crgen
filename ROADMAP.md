@@ -43,3 +43,11 @@ also now renders `/etc/crictl.yaml` and holds `cri-tools`.
   `apt-mark hold cri-tools` are controller template/runtime behavior, not
   profile fields; crgen does not emit them but should reflect them in parity
   documentation/tests when comparing a worker.
+- [ ] **CPU topology / `coresPerSocket`** — stop guessing
+  `coresPerSocket = cpus / 2` in vSphere mode. Read the real guest topology
+  from `/sys/devices/system/cpu/cpu*/topology/physical_package_id` and `core_id`
+  (or `physical id` / `core id` in `/proc/cpuinfo`), count `sockets = unique
+  physical_package_id`, and emit `coresPerSocket = CPUs / sockets` (e.g. 8 vCPU
+  across 4 sockets = 2, not 4). If topology cannot be read reliably, emit `0` /
+  omit `coresPerSocket` instead of guessing. Add unit tests with sysfs/proc
+  fixtures.

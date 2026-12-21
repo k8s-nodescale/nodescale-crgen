@@ -51,7 +51,7 @@ be edited before applying.
 # --corp-namespace: namespace where those ConfigMap/Secret are created.
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=docker.io/werton13/nodescale-crgen:0.2.6 \
+  --image=docker.io/werton13/nodescale-crgen:0.2.7 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \
@@ -93,7 +93,11 @@ template name or inventory path.
 >   is a logical ID such as `nics`), DNS, versions, `k8sAptKeyUrl` (derived
 >   from `k8sAptSource` when present), mirrors, sysctls, kernel modules, `caBundleRef` and
 >   `sssdConfigRef`; verify the generated profile matches the guest and the
->   corporate prefix/namespace.
+>   corporate prefix/namespace. Every local login account with a usable
+>   password hash or SSH key is discovered; the baseline image account
+>   `local` is skipped. One remaining account uses the legacy `osUser` fields;
+>   multiple accounts also emit `users` with each account's UID/GID and
+>   credentials (requires a controller/CRD version that supports `users`).
 > - `spec.capacity`, `spec.scaleDown`, `spec.reconciliation`, `spec.rollout`
 >   and `spec.profileReconcile` — omitted to use controller/CRD defaults; add
 >   cluster-specific values such as `capacity.cpuPerCore` when needed.
@@ -124,7 +128,7 @@ registry FQDN; replace it with the actual private registry host before running:
 #   (mycluster-ca-bundle ConfigMap + mycluster-sssd Secret).
 umask 077
 kubectl debug -q --profile=general node/mycluster-wrk-05 -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.6 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.7 \
   -- /nodescale-crgen \
        --provider vcd \
        --template Ubuntu-24.04-ENG-Server \

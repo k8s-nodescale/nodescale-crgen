@@ -636,6 +636,183 @@ func TestWarningsListPlacementFields(t *testing.T) {
 	}
 }
 
+func writeTestFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSkipsBaselineLocalUserAndPreservesIDs(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	const (
+		kuberHash = "$6$rounds=4096$MjxA32FWfkKWce6M$lLkqKC0WoVJb2ODYMskDJYzyNWQwxXXQlGSAN3TKiypnv1YEe9ut6gZj207M21baIAxFGZsvfjkE0JYgKwuw61"
+		localHash = "$6$rounds=4096$LocalHash$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		kuberKey  = "ssh-ed25519  some ssh pub key here kion_k8s@support"
+		localKey  = "ssh-ed25519 AAAALOCAL local@example.com"
+	)
+	writeTestFile(t, tmp, "etc/passwd",
+		"root:x:0:0:root:/root:/bin/bash\n"+
+			"local:x:1002:1003:Local Admin:/home/local:/bin/bash\n"+
+			"kuberadm:x:1003:1004:cluster admin:/home/kuberadm:/bin/bash\n")
+	writeTestFile(t, tmp, "etc/shadow",
+		"root:!*:20000:0:99999:7:::\n"+
+			"local:"+localHash+":20000:0:99999:7:::\n"+
+			"kuberadm:"+kuberHash+":20000:0:99999:7:::\n")
+	writeTestFile(t, tmp, "var/lib/cloud/instance/user-data.txt",
+		"#cloud-config\nusers:\n"+
+			"  - name: local\n    uid: 1002\n    lock_passwd: false\n    passwd: "+localHash+"\n    ssh_authorized_keys:\n      - "+localKey+"\n"+
+			"  - name: kuberadm\n    gecos: \"cluster admin\"\n    uid: 1003\n    lock_passwd: false\n    passwd: "+kuberHash+"\n    ssh_authorized_keys:\n      - "+kuberKey+"\n"+
+			"runcmd:\n  - |\n    if true; then\n      mirror=\"https://nexus.services.mts.ru/repository/ubuntu-noble\"\n      k8s_key_url=\"https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg\"\n      for src in *@10.97.6.219 *@10.99.231.0/24 *@10.99.96.64/26 ; do\n        echo \"$src\"\n      done\n    fi\n")
+	writeTestFile(t, tmp, "home/local/.ssh/authorized_keys", localKey+"\n")
+
+	m := mustGenerate(t, Options{Provider: "vsphere", Template: "t", HostRoot: tmp})
+	ps := m.Profile.Spec
+	if ps.OSUser != "kuberadm" || ps.OSUserUID != 1003 || ps.OSUserGID != 1004 || ps.OSUserGecos != "cluster admin" {
+		t.Fatalf("primary account drifted: user=%q uid=%d gid=%d gecos=%q", ps.OSUser, ps.OSUserUID, ps.OSUserGID, ps.OSUserGecos)
+	}
+	if ps.OSPasswordHash != kuberHash || ps.SSHAuthorizedKey != kuberKey {
+		t.Fatalf("primary credentials changed: hash=%q key=%q", ps.OSPasswordHash, ps.SSHAuthorizedKey)
+	}
+	if len(ps.Users) != 0 {
+		t.Fatalf("single eligible account should keep the legacy fields only, got users=%+v", ps.Users)
+	}
+	foundSkip := false
+	for _, w := range m.Warnings {
+		if strings.Contains(w, `skipping baseline local user "local"`) {
+			foundSkip = true
+		}
+		if strings.Contains(w, "requires the multi-user") {
+			t.Fatalf("single eligible account emitted a multi-user warning: %v", m.Warnings)
+		}
+	}
+	if !foundSkip {
+		t.Fatalf("missing skipped-local warning: %v", m.Warnings)
+	}
+}
+
+func TestExtractsAllLocalUsersWithCredentials(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	const (
+		kuberHash = "$6$rounds=4096$MjxA32FWfkKWce6M$lLkqKC0WoVJb2ODYMskDJYzyNWQwxXXQlGSAN3TKiypnv1YEe9ut6gZj207M21baIAxFGZsvfjkE0JYgKwuw61"
+		opsHash   = "$6$rounds=4096$OpsHash$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		nokeyHash = "$6$rounds=4096$NoKeyHash$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		kuberKey  = "ssh-ed25519  some ssh pub key here kion_k8s@support"
+		opsKey    = "ssh-ed25519 AAAAOPS ops@example.com"
+		keyOnly   = "ssh-ed25519 AAAAKEYONLY keyonly@example.com"
+	)
+	writeTestFile(t, tmp, "etc/passwd",
+		"root:x:0:0:root:/root:/bin/bash\n"+
+			"local:x:1002:1003:Local Admin:/home/local:/bin/bash\n"+
+			"sysuser:x:999:999:System:/home/sysuser:/bin/bash\n"+
+			"kuberadm:x:1003:1004:cluster admin:/home/kuberadm:/bin/bash\n"+
+			"ops:x:1004:1005:Operations:/home/ops:/bin/bash\n"+
+			"nokey:x:1005:1006:No Key:/home/nokey:/bin/bash\n"+
+			"keyonly:x:1006:1007:Key Only:/home/keyonly:/bin/bash\n"+
+			"nocreds:x:1007:1008:No Credentials:/home/nocreds:/bin/bash\n"+
+			"nologin:x:1009:1010:No Login:/home/nologin:/usr/sbin/nologin\n")
+	writeTestFile(t, tmp, "etc/shadow",
+		"root:!*:20000:0:99999:7:::\n"+
+			"local:"+opsHash+":20000:0:99999:7:::\n"+
+			"sysuser:"+opsHash+":20000:0:99999:7:::\n"+
+			"kuberadm:"+kuberHash+":20000:0:99999:7:::\n"+
+			"ops:"+opsHash+":20000:0:99999:7:::\n"+
+			"nokey:"+nokeyHash+":20000:0:99999:7:::\n"+
+			"keyonly:!:20000:0:99999:7:::\n"+
+			"nocreds:!:20000:0:99999:7:::\n"+
+			"nologin:"+opsHash+":20000:0:99999:7:::\n")
+	writeTestFile(t, tmp, "var/lib/cloud/instance/user-data.txt",
+		"#cloud-config\nusers:\n"+
+			"  - name: local\n    uid: 1002\n    lock_passwd: false\n    passwd: "+opsHash+"\n    ssh_authorized_keys:\n      - ssh-ed25519 AAAALOCAL local@example.com\n"+
+			"  - name: kuberadm\n    gecos: \"cluster admin\"\n    uid: 1003\n    lock_passwd: false\n    passwd: "+kuberHash+"\n    ssh_authorized_keys:\n      - "+kuberKey+"\n"+
+			"runcmd:\n  - |\n    if true; then\n      mirror=\"https://nexus.services.mts.ru/repository/ubuntu-noble\"\n      k8s_key_url=\"https://nexus.services.mts.ru/repository/hosted-repokeys/apt-kubernetes-28/kubernetes-apt-keyring.gpg\"\n      for src in *@10.97.6.219 *@10.99.231.0/24 *@10.99.96.64/26 ; do\n        echo \"$src\"\n      done\n    fi\n")
+	writeTestFile(t, tmp, "home/kuberadm/.ssh/authorized_keys", kuberKey+"\n")
+	writeTestFile(t, tmp, "home/ops/.ssh/authorized_keys", opsKey+"\n")
+	writeTestFile(t, tmp, "home/keyonly/.ssh/authorized_keys", keyOnly+"\n")
+	writeTestFile(t, tmp, "home/nokey/.ssh/authorized_keys", "")
+
+	m := mustGenerate(t, Options{Provider: "vsphere", Template: "t", HostRoot: tmp})
+	ps := m.Profile.Spec
+	if ps.OSUser != "kuberadm" || ps.OSUserUID != 1003 || ps.OSUserGID != 1004 {
+		t.Fatalf("legacy primary = %q uid=%d gid=%d, want kuberadm 1003:1004", ps.OSUser, ps.OSUserUID, ps.OSUserGID)
+	}
+	wantNames := []string{"kuberadm", "ops", "nokey", "keyonly"}
+	if len(ps.Users) != len(wantNames) {
+		t.Fatalf("users = %+v, want %v", ps.Users, wantNames)
+	}
+	wantUID := map[string]int32{"kuberadm": 1003, "ops": 1004, "nokey": 1005, "keyonly": 1006}
+	wantGID := map[string]int32{"kuberadm": 1004, "ops": 1005, "nokey": 1006, "keyonly": 1007}
+	for i, u := range ps.Users {
+		if u.Name != wantNames[i] {
+			t.Fatalf("users[%d] = %q, want %q (%+v)", i, u.Name, wantNames[i], ps.Users)
+		}
+		if u.UID != wantUID[u.Name] || u.GID != wantGID[u.Name] {
+			t.Fatalf("%s uid:gid = %d:%d, want %d:%d", u.Name, u.UID, u.GID, wantUID[u.Name], wantGID[u.Name])
+		}
+		if u.Name == "kuberadm" && (u.PasswordHash != kuberHash || len(u.SSHAuthorizedKeys) != 1 || u.SSHAuthorizedKeys[0] != kuberKey) {
+			t.Fatalf("kuberadm credentials = %+v", u)
+		}
+		if u.Name == "ops" && (u.PasswordHash != opsHash || len(u.SSHAuthorizedKeys) != 1 || u.SSHAuthorizedKeys[0] != opsKey) {
+			t.Fatalf("ops credentials = %+v", u)
+		}
+		if u.Name == "nokey" && (u.PasswordHash != nokeyHash || len(u.SSHAuthorizedKeys) != 0) {
+			t.Fatalf("nokey credentials = %+v", u)
+		}
+		if u.Name == "keyonly" && (u.PasswordHash != "!" || len(u.SSHAuthorizedKeys) != 1 || u.SSHAuthorizedKeys[0] != keyOnly) {
+			t.Fatalf("keyonly credentials = %+v", u)
+		}
+	}
+	if m.ProfileName == "nscl-test-avntg-os-k12815-c1712-43bc7122" {
+		t.Fatalf("multi-user profile kept the single-user name/hash")
+	}
+	out, err := m.RenderYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "users:\n") || !strings.Contains(string(out), "name: keyonly") {
+		t.Fatalf("rendered profile lacks users list:\n%s", out)
+	}
+	for _, absent := range []string{"name: local", "name: nocreds", "name: nologin", "name: sysuser"} {
+		if strings.Contains(string(out), absent) {
+			t.Fatalf("rendered profile unexpectedly contains %q:\n%s", absent, out)
+		}
+	}
+	joined := strings.Join(m.Warnings, "\n")
+	for _, want := range []string{
+		`skipping baseline local user "local"`,
+		"profile carries 4 local users",
+		"no usable password hash in /etc/shadow and no SSH key",
+		"the profile carries its SSH key only",
+		"the profile carries its password hash only",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("warnings missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestErrorsWhenOnlyBaselineUserHasCredentials(t *testing.T) {
+	tmp := t.TempDir()
+	copyTree(t, fixture(t, "vsphere"), tmp)
+	const hash = "$6$rounds=4096$LocalHash$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	writeTestFile(t, tmp, "etc/passwd",
+		"root:x:0:0:root:/root:/bin/bash\n"+
+			"local:x:1002:1003:Local Admin:/home/local:/bin/bash\n")
+	writeTestFile(t, tmp, "etc/shadow",
+		"root:!*:20000:0:99999:7:::\n"+
+			"local:"+hash+":20000:0:99999:7:::\n")
+	writeTestFile(t, tmp, "home/local/.ssh/authorized_keys", "ssh-ed25519 AAAALOCAL local@example.com\n")
+	if _, err := Generate(Options{Provider: "vsphere", Template: "t", HostRoot: tmp}); err == nil || !strings.Contains(err.Error(), "no local login user") {
+		t.Fatalf("Generate error = %v, want no-local-login-user error", err)
+	}
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

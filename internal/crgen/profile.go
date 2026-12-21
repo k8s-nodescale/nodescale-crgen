@@ -22,6 +22,13 @@ type passwdEntry struct {
 	Shell string
 }
 
+// localUser is a passwd entry with the credentials a profile must carry.
+type localUser struct {
+	passwdEntry
+	PasswordHash      string
+	SSHAuthorizedKeys []string
+}
+
 func readUserData(h Host) string {
 	raw, ok, err := h.ReadDataOptional("var/lib/cloud/instance/user-data.txt")
 	if err != nil || !ok {
@@ -30,8 +37,25 @@ func readUserData(h Host) string {
 	return string(raw)
 }
 
+// baselineLocalUsers are accounts the image baseline ships that must not be
+// recreated on a worker built by the controller. "local" is the image's
+// default login account; a profile must never carry it, and filtering it here
+// must not change any other account's uid/gid - those are copied from passwd
+// verbatim.
+var baselineLocalUsers = map[string]bool{
+	"local": true,
+}
+
+func baselineLocalUserNames() string {
+	names := make([]string, 0, len(baselineLocalUsers))
+	for name := range baselineLocalUsers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
 var (
-	userDataUserNameRe     = regexp.MustCompile(`(?m)^\s*-\s+name:\s+["']?([A-Za-z0-9._-]+)["']?\s*$`)
 	userDataForSrcRe       = regexp.MustCompile(`(?m)for\s+src\s+in\s+([^\n;]+)`)
 	userDataK8sKeyURLRe    = regexp.MustCompile(`(?m)^\s*k8s_key_url=["']([^"']*)["']`)
 	userDataMirrorRe       = regexp.MustCompile(`(?m)^\s*mirror=["']([^"']*)["']`)
@@ -79,83 +103,22 @@ func readPasswd(h Host) ([]passwdEntry, error) {
 	return out, nil
 }
 
-func chooseAdminUser(entries []passwdEntry, userData string, h Host) (passwdEntry, []string, error) {
-	var warnings []string
-	byName := make(map[string]passwdEntry, len(entries))
-	for _, e := range entries {
-		byName[e.Name] = e
-	}
-	if userData != "" {
-		if m := userDataUserNameRe.FindStringSubmatch(userData); m != nil {
-			if e, ok := byName[m[1]]; ok {
-				return e, nil, nil
-			}
-		}
-	}
-	var regular []passwdEntry
-	for _, e := range entries {
-		if e.UID < 1000 || e.UID >= 65534 {
-			continue
-		}
-		if strings.HasSuffix(e.Shell, "nologin") || strings.HasSuffix(e.Shell, "/false") {
-			continue
-		}
-		regular = append(regular, e)
-	}
-	if len(regular) == 0 {
-		return passwdEntry{}, nil, fmt.Errorf("no regular admin user (uid >= 1000) found in /etc/passwd")
-	}
-	sort.Slice(regular, func(i, j int) bool { return regular[i].UID < regular[j].UID })
-	if len(regular) > 1 {
-		for _, e := range regular {
-			if authorizedKeyLines(h, e.Home) > 0 {
-				warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using %s because its authorized_keys is non-empty", e.Name))
-				return e, warnings, nil
-			}
-		}
-		for _, e := range regular {
-			if hash, err := readShadowHash(h, e.Name); err == nil && hash != "" && !strings.HasPrefix(hash, "!") && !strings.HasPrefix(hash, "*") {
-				warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using %s because it has a usable password hash in /etc/shadow", e.Name))
-				return e, warnings, nil
-			}
-		}
-		warnings = append(warnings, fmt.Sprintf("multiple candidates for osUser; using first regular user %s", regular[0].Name))
-	}
-	return regular[0], warnings, nil
-}
-
-func authorizedKeyLines(h Host, home string) int {
-	rel := strings.TrimPrefix(home, "/") + "/.ssh/authorized_keys"
-	raw, ok, err := h.ReadDataOptional(rel)
-	if err != nil || !ok {
-		return 0
-	}
-	count := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
-		}
-		count++
-	}
-	return count
-}
-
-func readShadowHash(h Host, user string) (string, error) {
+func readShadowHashes(h Host) (map[string]string, error) {
 	raw, err := h.ReadData("etc/shadow")
 	if err != nil {
-		return "", fmt.Errorf("read /etc/shadow: %w", err)
+		return nil, fmt.Errorf("read /etc/shadow: %w", err)
 	}
+	out := make(map[string]string)
 	for _, line := range strings.Split(string(raw), "\n") {
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		f := strings.SplitN(line, ":", 3)
-		if len(f) >= 2 && f[0] == user {
-			return f[1], nil
+		if len(f) >= 2 {
+			out[f[0]] = f[1]
 		}
 	}
-	return "", fmt.Errorf("user %q not found in /etc/shadow", user)
+	return out, nil
 }
 
 type cloudConfigUserData struct {
@@ -165,71 +128,191 @@ type cloudConfigUserData struct {
 	} `yaml:"users"`
 }
 
-// userDataAuthorizedKey returns the key exactly as the cloud-init user-data
-// declares it. The Ansible/controller profile is built from that variable, and
-// authorized_keys can normalize spacing (cloud-init may collapse repeated
-// spaces), which would change the profile hash.
-func userDataAuthorizedKey(userData, userName string) (string, int) {
+func userDataUserNames(userData string) []string {
 	if userData == "" {
-		return "", 0
+		return nil
 	}
 	var cfg cloudConfigUserData
 	if err := yaml.Unmarshal([]byte(userData), &cfg); err != nil {
-		return "", 0
+		return nil
+	}
+	var out []string
+	for _, u := range cfg.Users {
+		if u.Name != "" {
+			out = append(out, u.Name)
+		}
+	}
+	return out
+}
+
+// userDataAuthorizedKeys returns the keys exactly as the cloud-init user-data
+// declares them. The Ansible/controller profile is built from that variable, and
+// authorized_keys can normalize spacing (cloud-init may collapse repeated
+// spaces), which would change the profile hash.
+func userDataAuthorizedKeys(userData, userName string) []string {
+	if userData == "" {
+		return nil
+	}
+	var cfg cloudConfigUserData
+	if err := yaml.Unmarshal([]byte(userData), &cfg); err != nil {
+		return nil
 	}
 	for _, u := range cfg.Users {
 		if u.Name != userName {
 			continue
 		}
-		count := 0
-		first := ""
+		var out []string
+		seen := make(map[string]bool)
 		for _, key := range u.SSHAuthorizedKeys {
 			t := strings.TrimSpace(key)
-			if t == "" || strings.HasPrefix(t, "#") {
+			if t == "" || strings.HasPrefix(t, "#") || seen[t] {
 				continue
 			}
-			count++
-			if first == "" {
-				first = t
-			}
+			seen[t] = true
+			out = append(out, t)
 		}
-		return first, count
+		return out
 	}
-	return "", 0
+	return nil
 }
 
-func readAuthorizedKey(h Host, home, userData, userName string) (string, []string, error) {
-	if key, count := userDataAuthorizedKey(userData, userName); key != "" {
+func readAuthorizedKeys(h Host, home, userData, userName string) ([]string, []string, error) {
+	if keys := userDataAuthorizedKeys(userData, userName); len(keys) > 0 {
 		var warnings []string
-		if count > 1 {
-			warnings = append(warnings, fmt.Sprintf("%d ssh_authorized_keys in cloud-init user-data for %s; sshAuthorizedKey uses only the first", count, userName))
+		if len(keys) > 1 {
+			warnings = append(warnings, fmt.Sprintf("%d ssh_authorized_keys in cloud-init user-data for %s", len(keys), userName))
 		}
-		return key, warnings, nil
+		return keys, warnings, nil
 	}
 	rel := strings.TrimPrefix(home, "/") + "/.ssh/authorized_keys"
 	raw, ok, err := h.ReadDataOptional(rel)
 	if err != nil {
-		return "", nil, fmt.Errorf("read /%s: %w", rel, err)
+		return nil, nil, fmt.Errorf("read /%s: %w", rel, err)
 	}
 	if !ok {
-		return "", []string{fmt.Sprintf("authorized_keys not found for %s; sshAuthorizedKey will be empty", home)}, nil
+		return nil, nil, nil
 	}
 	var keys []string
+	seen := make(map[string]bool)
 	for _, line := range strings.Split(string(raw), "\n") {
 		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") {
+		if t == "" || strings.HasPrefix(t, "#") || seen[t] {
 			continue
 		}
+		seen[t] = true
 		keys = append(keys, t)
 	}
 	if len(keys) == 0 {
-		return "", []string{fmt.Sprintf("no usable key in /%s; sshAuthorizedKey will be empty", rel)}, nil
+		return nil, nil, nil
 	}
 	var warnings []string
 	if len(keys) > 1 {
-		warnings = append(warnings, fmt.Sprintf("%d keys in /%s; sshAuthorizedKey uses only the first", len(keys), rel))
+		warnings = append(warnings, fmt.Sprintf("%d keys in /%s", len(keys), rel))
 	}
-	return keys[0], warnings, nil
+	return keys, warnings, nil
+}
+
+// discoverLocalUsers returns every local login account that has a usable
+// password hash or at least one SSH key. Baseline image accounts are skipped,
+// and the uid/gid are copied from passwd unchanged so a new worker cannot
+// drift into a different numeric id.
+func discoverLocalUsers(h Host, entries []passwdEntry, userData string) ([]localUser, []string, error) {
+	hashes, err := readShadowHashes(h)
+	if err != nil {
+		return nil, nil, err
+	}
+	byName := make(map[string]passwdEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+
+	// Cloud-init declares the accounts it creates, in creation order. Prefer
+	// that order and append the remaining passwd accounts by uid. The old code
+	// read the first "- name:" anywhere in the file, which picked image
+	// accounts that were not in the users block at all.
+	order := make([]string, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+	for _, name := range userDataUserNames(userData) {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		order = append(order, name)
+	}
+	var rest []passwdEntry
+	for _, e := range entries {
+		if seen[e.Name] {
+			continue
+		}
+		rest = append(rest, e)
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i].UID < rest[j].UID })
+	for _, e := range rest {
+		order = append(order, e.Name)
+	}
+
+	var warnings []string
+	var users []localUser
+	for _, name := range order {
+		e, ok := byName[name]
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("user %q declared in cloud-init user-data is not in /etc/passwd; skipped", name))
+			continue
+		}
+		if baselineLocalUsers[e.Name] {
+			warnings = append(warnings, fmt.Sprintf("skipping baseline local user %q: it is not carried into a worker profile", e.Name))
+			continue
+		}
+		if e.UID < 1000 || e.UID >= 65534 {
+			continue
+		}
+		if strings.HasSuffix(e.Shell, "nologin") || strings.HasSuffix(e.Shell, "/false") {
+			continue
+		}
+
+		hash := hashes[e.Name]
+		usableHash := hash != "" && !strings.HasPrefix(hash, "!") && !strings.HasPrefix(hash, "*")
+		keys, keyWarnings, err := readAuthorizedKeys(h, e.Home, userData, e.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !usableHash && len(keys) == 0 {
+			warnings = append(warnings, fmt.Sprintf("skipping %s: no usable password hash in /etc/shadow and no SSH key", e.Name))
+			continue
+		}
+		if !usableHash {
+			warnings = append(warnings, fmt.Sprintf("password hash for %s is locked/empty in /etc/shadow; the profile carries its SSH key only", e.Name))
+		} else if len(keys) == 0 {
+			warnings = append(warnings, fmt.Sprintf("no usable SSH key for %s; the profile carries its password hash only", e.Name))
+		}
+		warnings = append(warnings, keyWarnings...)
+		users = append(users, localUser{
+			passwdEntry:       e,
+			PasswordHash:      hash,
+			SSHAuthorizedKeys: keys,
+		})
+	}
+	if len(users) == 0 {
+		return nil, warnings, fmt.Errorf("no local login user with a usable password hash or SSH key found in /etc/passwd (baseline users %s are not carried into a profile)", baselineLocalUserNames())
+	}
+	if len(users) == 1 && len(users[0].SSHAuthorizedKeys) > 1 {
+		warnings = append(warnings, fmt.Sprintf("%d SSH keys for %s; legacy sshAuthorizedKey carries only the first (the users list is emitted only for multiple accounts)", len(users[0].SSHAuthorizedKeys), users[0].Name))
+	}
+	if len(users) > 1 {
+		names := make([]string, 0, len(users))
+		for _, u := range users {
+			names = append(names, u.Name)
+		}
+		warnings = append(warnings, fmt.Sprintf("profile carries %d local users (%s); this requires the multi-user K8sWorkerProfile schema and controller support, otherwise only osUser is created", len(users), strings.Join(names, ", ")))
+	}
+	return users, warnings, nil
+}
+
+func firstSSHKey(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0]
 }
 
 func allowedSourcesFromUserData(userData string) []string {
@@ -697,25 +780,16 @@ func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec,
 	if err != nil {
 		return ProfileSpec{}, nil, err
 	}
-	user, userWarnings, err := chooseAdminUser(entries, userData, h)
+	users, userWarnings, err := discoverLocalUsers(h, entries, userData)
 	if err != nil {
 		return ProfileSpec{}, nil, err
 	}
 	warnings = append(warnings, userWarnings...)
-
-	hash, err := readShadowHash(h, user.Name)
-	if err != nil {
-		return ProfileSpec{}, nil, err
+	primary := users[0]
+	managedUsers := make(map[string]bool, len(users))
+	for _, u := range users {
+		managedUsers[u.Name] = true
 	}
-	if hash == "" || strings.HasPrefix(hash, "!") || strings.HasPrefix(hash, "*") {
-		warnings = append(warnings, fmt.Sprintf("osPasswordHash for %s is locked/empty in /etc/shadow; review profile osPasswordHash before apply", user.Name))
-	}
-
-	authorizedKey, keyWarnings, err := readAuthorizedKey(h, user.Home, userData, user.Name)
-	if err != nil {
-		return ProfileSpec{}, nil, err
-	}
-	warnings = append(warnings, keyWarnings...)
 
 	allowedSources := allowedSourcesFromUserData(userData)
 	if len(allowedSources) == 0 {
@@ -773,19 +847,19 @@ func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec,
 	}
 
 	spec := ProfileSpec{
-		OSUser:            user.Name,
-		OSUserUID:         user.UID,
-		OSUserGID:         user.GID,
-		OSUserGecos:       user.Gecos,
-		OSPasswordHash:    hash,
-		SSHAuthorizedKey:  authorizedKey,
+		OSUser:            primary.Name,
+		OSUserUID:         primary.UID,
+		OSUserGID:         primary.GID,
+		OSUserGecos:       primary.Gecos,
+		OSPasswordHash:    primary.PasswordHash,
+		SSHAuthorizedKey:  firstSSHKey(primary.SSHAuthorizedKeys),
 		SSHAllowedSources: allowedSources,
 		NICName:           netInfo.NICName,
 		DNS:               netInfo.DNS,
 		NTPServers:        parseChronyNTP(h),
 		Timezone:          discoverTimezone(h),
 		SudoersGroups:     discoverSudoersGroups(h),
-		AccessGroups:      discoverAccessGroups(h, user.Name),
+		AccessGroups:      discoverAccessGroups(h, managedUsers),
 		K8sVersion:        k8sVersion,
 		K8sMinorRepo:      k8sMinor,
 		CriToolsVersion:   criToolsVersion,
@@ -795,6 +869,20 @@ func discoverProfile(h Host, netInfo networkInfo, provider string) (ProfileSpec,
 		Apt:               &AptSpec{Mirror: aptMirror},
 		Sysctls:           discoverSysctls(h),
 		KernelModules:     discoverKernelModules(h),
+	}
+	if len(users) > 1 {
+		spec.Users = make([]LocalUserSpec, 0, len(users))
+		for _, u := range users {
+			spec.Users = append(spec.Users, LocalUserSpec{
+				Name:              u.Name,
+				UID:               u.UID,
+				GID:               u.GID,
+				Gecos:             u.Gecos,
+				Shell:             u.Shell,
+				PasswordHash:      u.PasswordHash,
+				SSHAuthorizedKeys: u.SSHAuthorizedKeys,
+			})
+		}
 	}
 	if spec.Sysctls == nil {
 		spec.Sysctls = map[string]string{}
@@ -868,7 +956,7 @@ func discoverSudoersGroups(h Host) []string {
 	return out
 }
 
-func discoverAccessGroups(h Host, adminUser string) []string {
+func discoverAccessGroups(h Host, managedUsers map[string]bool) []string {
 	raw, ok, err := h.ReadDataOptional("etc/security/access.conf")
 	if err != nil || !ok {
 		return nil
@@ -888,7 +976,7 @@ func discoverAccessGroups(h Host, adminUser string) []string {
 			continue
 		}
 		name := strings.TrimSpace(parts[1])
-		if name == "" || name == adminUser || seen[name] {
+		if name == "" || managedUsers[name] || seen[name] {
 			continue
 		}
 		seen[name] = true

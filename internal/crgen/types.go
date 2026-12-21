@@ -4,30 +4,50 @@ package crgen
 // Field order follows the Ansible profile template; the canonical JSON used for
 // the name hash sorts keys independently.
 type ProfileSpec struct {
-	OSUser            string            `yaml:"osUser"`
-	OSUserUID         int32             `yaml:"osUserUid,omitempty"`
-	OSUserGID         int32             `yaml:"osUserGid,omitempty"`
-	OSUserGecos       string            `yaml:"osUserGecos,omitempty"`
-	OSPasswordHash    string            `yaml:"osPasswordHash"`
-	SSHAuthorizedKey  string            `yaml:"sshAuthorizedKey"`
-	SSHAllowedSources []string          `yaml:"sshAllowedSources,omitempty"`
-	NICName           string            `yaml:"nicName"`
-	DNS               []string          `yaml:"dns,omitempty"`
-	NTPServers        []string          `yaml:"ntpServers,omitempty"`
-	Timezone          string            `yaml:"timezone,omitempty"`
-	SSSDConfigRef     *ConfigKeyRef     `yaml:"sssdConfigRef,omitempty"`
-	SudoersGroups     []string          `yaml:"sudoersGroups,omitempty"`
-	AccessGroups      []string          `yaml:"accessGroups,omitempty"`
-	CABundleRef       *ConfigKeyRef     `yaml:"caBundleRef,omitempty"`
-	K8sVersion        string            `yaml:"k8sVersion"`
-	K8sMinorRepo      string            `yaml:"k8sMinorRepo"`
-	CriToolsVersion   string            `yaml:"criToolsVersion,omitempty"`
-	K8sAptSource      string            `yaml:"k8sAptSource,omitempty"`
-	K8sAptKeyURL      string            `yaml:"k8sAptKeyUrl,omitempty"`
-	Containerd        *ContainerdSpec   `yaml:"containerd,omitempty"`
-	Apt               *AptSpec          `yaml:"apt,omitempty"`
-	Sysctls           map[string]string `yaml:"sysctls"`
-	KernelModules     []string          `yaml:"kernelModules"`
+	OSUser            string   `yaml:"osUser"`
+	OSUserUID         int32    `yaml:"osUserUid,omitempty"`
+	OSUserGID         int32    `yaml:"osUserGid,omitempty"`
+	OSUserGecos       string   `yaml:"osUserGecos,omitempty"`
+	OSPasswordHash    string   `yaml:"osPasswordHash"`
+	SSHAuthorizedKey  string   `yaml:"sshAuthorizedKey"`
+	SSHAllowedSources []string `yaml:"sshAllowedSources,omitempty"`
+	// Users carries every local login account the worker must have. It is
+	// emitted only when more than one account qualifies, so a single-account
+	// profile keeps the legacy osUser fields and the profile name hash it
+	// already had. The legacy fields always describe the primary account,
+	// which is Users[0] when this list is present.
+	Users           []LocalUserSpec   `yaml:"users,omitempty"`
+	NICName         string            `yaml:"nicName"`
+	DNS             []string          `yaml:"dns,omitempty"`
+	NTPServers      []string          `yaml:"ntpServers,omitempty"`
+	Timezone        string            `yaml:"timezone,omitempty"`
+	SSSDConfigRef   *ConfigKeyRef     `yaml:"sssdConfigRef,omitempty"`
+	SudoersGroups   []string          `yaml:"sudoersGroups,omitempty"`
+	AccessGroups    []string          `yaml:"accessGroups,omitempty"`
+	CABundleRef     *ConfigKeyRef     `yaml:"caBundleRef,omitempty"`
+	K8sVersion      string            `yaml:"k8sVersion"`
+	K8sMinorRepo    string            `yaml:"k8sMinorRepo"`
+	CriToolsVersion string            `yaml:"criToolsVersion,omitempty"`
+	K8sAptSource    string            `yaml:"k8sAptSource,omitempty"`
+	K8sAptKeyURL    string            `yaml:"k8sAptKeyUrl,omitempty"`
+	Containerd      *ContainerdSpec   `yaml:"containerd,omitempty"`
+	Apt             *AptSpec          `yaml:"apt,omitempty"`
+	Sysctls         map[string]string `yaml:"sysctls"`
+	KernelModules   []string          `yaml:"kernelModules"`
+}
+
+// LocalUserSpec is one local login account carried by a profile. UID and GID
+// are pinned so a controller-built worker creates the account with the same
+// numeric ids as the worker the profile was discovered from, regardless of the
+// order cloud-init creates accounts in.
+type LocalUserSpec struct {
+	Name              string   `yaml:"name"`
+	UID               int32    `yaml:"uid,omitempty"`
+	GID               int32    `yaml:"gid,omitempty"`
+	Gecos             string   `yaml:"gecos,omitempty"`
+	Shell             string   `yaml:"shell,omitempty"`
+	PasswordHash      string   `yaml:"passwordHash,omitempty"`
+	SSHAuthorizedKeys []string `yaml:"sshAuthorizedKeys,omitempty"`
 }
 
 type ConfigKeyRef struct {

@@ -32,6 +32,32 @@ func (p ProfileSpec) SpecMap() map[string]any {
 	if p.OSUserGecos != "" {
 		m["osUserGecos"] = p.OSUserGecos
 	}
+	if len(p.Users) > 0 {
+		users := make([]map[string]any, 0, len(p.Users))
+		for _, u := range p.Users {
+			um := map[string]any{"name": u.Name}
+			if u.UID > 0 {
+				um["uid"] = u.UID
+			}
+			if u.GID > 0 {
+				um["gid"] = u.GID
+			}
+			if u.Gecos != "" {
+				um["gecos"] = u.Gecos
+			}
+			if u.Shell != "" {
+				um["shell"] = u.Shell
+			}
+			if u.PasswordHash != "" {
+				um["passwordHash"] = u.PasswordHash
+			}
+			if len(u.SSHAuthorizedKeys) > 0 {
+				um["sshAuthorizedKeys"] = u.SSHAuthorizedKeys
+			}
+			users = append(users, um)
+		}
+		m["users"] = users
+	}
 	if len(p.SSHAllowedSources) > 0 {
 		m["sshAllowedSources"] = p.SSHAllowedSources
 	}
